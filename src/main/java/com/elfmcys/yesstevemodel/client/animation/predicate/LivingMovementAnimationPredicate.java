@@ -14,6 +14,7 @@ import com.elfmcys.yesstevemodel.client.entity.IPreviewAnimatable;
 import com.elfmcys.yesstevemodel.molang.runtime.ExpressionEvaluator;
 import com.elfmcys.yesstevemodel.client.animation.condition.ConditionVehicle;
 import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.Saddleable;
 import net.minecraft.world.entity.animal.Pig;
 import net.minecraft.world.entity.player.Player;
@@ -33,24 +34,28 @@ public class LivingMovementAnimationPredicate implements IAnimationPredicate<Liv
     public PlayState renderRidingAnimation(AnimationEvent<LivingAnimatable<?>> event) {
         Entity vehicle;
         ConditionChair conditionChair;
-        Player player = (Player) ((LivingAnimatable) event.getAnimatable()).getEntity();
-        if (player == null || (event.getAnimatable() instanceof IPreviewAnimatable) || (vehicle = player.getVehicle()) == null || !vehicle.isAlive()) {
+        // 这里原来是无条件 (Player) 强转。女仆（EntityMaid）也会走这个 “vehicle” 控制器，
+        // 于是每帧抛 ClassCastException: EntityMaid cannot be cast to Player，
+        // 进而 ReportedException: Rendering entity in world —— 表现为换完模型游戏直接卡死。
+        // 改成按 LivingEntity 处理，只有真正需要玩家语义的地方才判 instanceof Player。
+        LivingEntity living = event.getAnimatable().getEntity();
+        if (living == null || (event.getAnimatable() instanceof IPreviewAnimatable) || (vehicle = living.getVehicle()) == null || !vehicle.isAlive()) {
             return null;
         }
-        String str = SWEMCompat.getHorseGaitName(player);
+        String str = SWEMCompat.getHorseGaitName(living);
         if (StringUtils.isNoneBlank(str)) {
             return IAnimationPredicate.playAnimationWithLoop(event, str, ILoopType.EDefaultLoopTypes.LOOP);
         }
         ConditionManager conditionManager = event.getAnimatable().getModelConfig();
         if (TouhouLittleMaidCompat.isLoaded() && (conditionChair = conditionManager.getChair()) != null) {
-            String str2 = conditionChair.doTest(player);
+            String str2 = conditionChair.doTest(living);
             if (StringUtils.isNoneBlank(str2)) {
                 return IAnimationPredicate.playAnimationWithLoop(event, str2, ILoopType.EDefaultLoopTypes.LOOP);
             }
         }
         ConditionVehicle conditionVehicle = conditionManager.getVehicle();
         if (conditionVehicle != null) {
-            String str3 = conditionVehicle.doTest(player);
+            String str3 = conditionVehicle.doTest(living);
             if (StringUtils.isNoneBlank(str3)) {
                 return IAnimationPredicate.playAnimationWithLoop(event, str3, ILoopType.EDefaultLoopTypes.LOOP);
             }
@@ -64,12 +69,12 @@ public class LivingMovementAnimationPredicate implements IAnimationPredicate<Liv
         if (vehicle instanceof Boat) {
             return IAnimationPredicate.playAnimationWithLoop(event, "boat", ILoopType.EDefaultLoopTypes.LOOP);
         }
-        boolean isCarrying = (player instanceof Player) && CarryOnCompat.isPlayerCarrying(player);
-        boolean isMaidPiggyback = TouhouLittleMaidCompat.isMaidEntity(player) && (player.getVehicle() instanceof Player);
+        boolean isCarrying = (living instanceof Player player) && CarryOnCompat.isPlayerCarrying(player);
+        boolean isMaidPiggyback = TouhouLittleMaidCompat.isMaidEntity(living) && (living.getVehicle() instanceof Player);
         if (isCarrying || isMaidPiggyback) {
             return IAnimationPredicate.playAnimationWithLoop(event, "carryon:princess", ILoopType.EDefaultLoopTypes.LOOP);
         }
-        PlayState playState = TouhouLittleMaidCompat.handleMaidInteraction(event, player, vehicle);
+        PlayState playState = TouhouLittleMaidCompat.handleMaidInteraction(event, living, vehicle);
         if (playState != null) {
             return playState;
         }

@@ -131,7 +131,14 @@ public abstract class GeoReplacedEntityRenderer<TEntity extends LivingEntity, T 
             }
             poseStack.popPose();
         }
-        ((LivingEntityRendererAccessor) this).tlm$renderNameTag(entity, entityYaw, partialTick, poseStack, multiBufferSource, packedLight);
+        // 原代码是无条件 (LivingEntityRendererAccessor) this 强转。
+        // 该接口本来是靠 mixin (LivingRendererMixin) 加到 LivingEntityRenderer 上的，
+        // 但这个移植版的 jar 根本没有把 mixin 配置注册进 neoforge.mods.toml，
+        // 所以 mixin 全部不生效；除了自己 implements 该接口的 CustomPlayerRenderer，
+        // 其它渲染器（比如女仆的 MaidEntityRenderer）一强转就 ClassCastException → 进存档即崩。
+        if (this instanceof LivingEntityRendererAccessor accessor) {
+            accessor.tlm$renderNameTag(entity, entityYaw, partialTick, poseStack, multiBufferSource, packedLight);
+        }
         NeoForge.EVENT_BUS.post(new RenderLivingEvent.Post(entity, this, partialTick, poseStack, multiBufferSource, packedLight));
     }
 
@@ -155,7 +162,9 @@ public abstract class GeoReplacedEntityRenderer<TEntity extends LivingEntity, T 
             tentity.deathTime = 0;
         }
         if (zIsAutoSpinAttack) {
-            ((LivingEntityAccessor) tentity).invokeSetLivingEntityFlag(4, false);
+            if (tentity instanceof LivingEntityAccessor accessor) {
+                accessor.invokeSetLivingEntityFlag(4, false);
+            }
         }
         if (tentity.onClimbable()) {
             Optional<BlockPos> lastClimbablePos = tentity.getLastClimbablePos();
@@ -171,7 +180,9 @@ public abstract class GeoReplacedEntityRenderer<TEntity extends LivingEntity, T 
             tentity.deathTime = t;
         }
         if (zIsAutoSpinAttack) {
-            ((LivingEntityAccessor) tentity).invokeSetLivingEntityFlag(4, true);
+            if (tentity instanceof LivingEntityAccessor accessor) {
+                accessor.invokeSetLivingEntityFlag(4, true);
+            }
         }
     }
 

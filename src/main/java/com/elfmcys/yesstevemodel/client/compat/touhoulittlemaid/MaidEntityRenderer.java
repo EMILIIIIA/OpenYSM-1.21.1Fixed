@@ -4,6 +4,7 @@ import com.elfmcys.yesstevemodel.capability.VehicleCapabilityProvider;
 import com.elfmcys.yesstevemodel.client.compat.touhoulittlemaid.capability.MaidCapability;
 import com.elfmcys.yesstevemodel.client.compat.touhoulittlemaid.capability.MaidCapabilityProvider;
 import com.elfmcys.yesstevemodel.geckolib3.core.event.predicate.AnimationEvent;
+import com.elfmcys.yesstevemodel.geckolib3.extended.LivingEntityRendererAccessor;
 import com.elfmcys.yesstevemodel.geckolib3.geo.GeoReplacedEntityRenderer;
 import com.elfmcys.yesstevemodel.geckolib3.model.provider.data.EntityModelData;
 import com.github.tartaricacid.touhoulittlemaid.entity.passive.EntityMaid;
@@ -19,13 +20,14 @@ import net.minecraft.client.renderer.texture.MissingTextureAtlasSprite;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EntityType;
+import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.player.Player;
 import org.jetbrains.annotations.NotNull;
 
 import java.util.List;
 import java.util.Set;
 
-public class MaidEntityRenderer extends GeoReplacedEntityRenderer<EntityMaid, MaidCapability> implements IGeoEntityRenderer<EntityMaid> {
+public class MaidEntityRenderer extends GeoReplacedEntityRenderer<EntityMaid, MaidCapability> implements IGeoEntityRenderer<EntityMaid>, LivingEntityRendererAccessor {
     private static final Set<EntityType> CUSTOM_RIDERS = Set.of(EntityType.MINECART, EntityType.BOAT, InitEntities.BROOM.get());
     public final List<GeoLayerRenderer<EntityMaid, MaidEntityRenderer>> maidLayerRenderer;
 
@@ -77,6 +79,18 @@ public class MaidEntityRenderer extends GeoReplacedEntityRenderer<EntityMaid, Ma
             poseStack.translate(-0.05d, 0.19d, 0.24d);
         } else if (entity != null && CUSTOM_RIDERS.contains(entity.getType()) && entity.getCapability(VehicleCapabilityProvider.VEHICLE_CAP) == null) {
             poseStack.translate(0.0d, -0.5d, 0.0d);
+        }
+    }
+
+    /**
+     * 女仆用 YSM 模型时，渲染完全走 YSM 的 GeoReplacedEntityRenderer，
+     * 车万女仆自己的 render() 在 YSM 分支里会提前结束、不再画名字，
+     * 所以名字牌得由这里补上（官方 YSM 是靠 mixin 给所有 LivingEntityRenderer 加上这个接口的）。
+     */
+    @Override
+    public void tlm$renderNameTag(LivingEntity pEntity, float pEntityYaw, float pPartialTick, PoseStack pPoseStack, MultiBufferSource pBuffer, int pPackedLight) {
+        if (pEntity instanceof EntityMaid maid && this.shouldShowName(maid)) {
+            this.renderNameTag(maid, maid.getDisplayName(), pPoseStack, pBuffer, pPackedLight, pPartialTick);
         }
     }
 }
