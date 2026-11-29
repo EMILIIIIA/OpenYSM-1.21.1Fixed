@@ -479,7 +479,14 @@ public class YSMClientMapper {
                 }
             else blendWeight = null;
 
-            Animation anim = new Animation(ra.name, ra.length * 20.0f, loopMode, blendWeight, null, null, null, boneAnims.toArray(new BoneAnimation[0]), soundEffects.toArray(new EventKeyFrame[0]), new ParticleEventKeyFrame[0], timelineEvents.toArray(new EventKeyFrame[0]));
+            // 老格式（format <= 15）里有些动画的长度字段会解析成 Infinity / NaN / 0，
+            // 这类动画当作循环动画播放时每帧插值结果都是 NaN，表现为头发、耳朵等部位高频抽搐。
+            // 给一个安全的兜底长度，避免污染骨架变换。
+            float animLengthTicks = ra.length * 20.0f;
+            if (!Float.isFinite(animLengthTicks) || animLengthTicks <= 0.0f) {
+                animLengthTicks = 1.0f;
+            }
+            Animation anim = new Animation(ra.name, animLengthTicks, loopMode, blendWeight, null, null, null, boneAnims.toArray(new BoneAnimation[0]), soundEffects.toArray(new EventKeyFrame[0]), new ParticleEventKeyFrame[0], timelineEvents.toArray(new EventKeyFrame[0]));
             result.put(ra.name, anim);
         }
         return result;

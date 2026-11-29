@@ -62,6 +62,19 @@ public class ModelAssemblyFactory {
                 object2ReferenceOpenHashMap.putAll(animationFile.getAnimations());
             }
         }
+        // 修复：合并时 arrow / tlm 等文件的同名动画会覆盖 main 的 "parallelN" / "pre_parallelN"。
+        // 这些并行动画是“换装、换脸、猫耳”这类 molang 开关的载体（骨骼缩放表达式 v.t1 == 1 等），
+        // 一旦被箭头模型的同名动画覆盖，玩家骨骼就永远收不到表达式 —— 表现为开关点了没反应。
+        // 所以这里让 main 的 parallel 系列重新覆盖回去。
+        AnimationFile mainAnimationFile = hierarchyData.getAnimations().get("main");
+        if (mainAnimationFile != null) {
+            for (Map.Entry<String, Animation> entry : mainAnimationFile.getAnimations().entrySet()) {
+                String animationName = entry.getKey();
+                if (animationName.startsWith("pre_parallel") || animationName.startsWith("parallel")) {
+                    object2ReferenceOpenHashMap.put(animationName, entry.getValue());
+                }
+            }
+        }
         if (!isPrimary) {
             ObjectIterator<Map.Entry<String, Animation>> it = primaryAssembly.getAnimationBundle().getMainAnimations().entrySet().iterator();
             while (it.hasNext()) {
