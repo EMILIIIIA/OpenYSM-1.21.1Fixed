@@ -17,6 +17,10 @@ description="A mod based on GeckoLib that modifies the player model"
 [[accessTransformers]]
 file="META-INF/accesstransformer.cfg"
 
+# 关键：这行官方 jar 里有、移植版漏了，导致所有 mixin 从来没被加载过
+[[mixins]]
+config="yes_steve_model.mixins.json"
+
 [[dependencies.yes_steve_model]]
 modId="neoforge"
 mandatory=true

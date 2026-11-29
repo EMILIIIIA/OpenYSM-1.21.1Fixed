@@ -51,9 +51,10 @@ public class MixinTweaker implements IMixinConfigPlugin {
                 arrayListNewArrayList.add("client.parcool.SpeedVaultAnimatorAccessor");
                 arrayListNewArrayList.add("client.parcool.WallJumpAnimatorAccessor");
             }
-            if (CreateCompat.isLoaded()) {
-                arrayListNewArrayList.add("client.create.PlayerSkyhookRendererAccessor");
-            }
+            // 原先这里会在装了 Create 时加 "client.create.PlayerSkyhookRendererAccessor"。
+            // 那个 mixin 把 @Accessor 写在带方法体的 static 接口方法上，Mixin 处理 static accessor
+            // 很容易直接报错（= 启动崩溃），而它要拿的只是 Create 的私有静态字段。
+            // 现在改为 SkyHookHelper 里纯反射读取，这里不再注册该 mixin。
             if (arrayListNewArrayList.isEmpty()) {
                 return null;
             }
