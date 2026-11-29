@@ -99,6 +99,15 @@ public class CompositeAnimationController<T extends AnimatableEntity<?>> impleme
 
     @Override
     public boolean isDeprecatedMode() {
+        // 只有“数据驱动”的控制器（模型自带 animation_controllers，initialized=true）才沿用加法语义。
+        //
+        // 自动创建的并行 slot（老格式 format<=15 的模型没有 controller 数据，由 ParallelProcessor
+        // 按动画名 parallel0..7 自动生成）如果也用加法，8 条烘焙好的头发/表情动画会互相累加，
+        // 表现为头发、耳朵、呆毛以 tick 频率高频抽搐（关闭整个 parallel 层即消失）。
+        // 这类 slot 改为覆盖式应用后抽搐消失，且换装/换脸开关（v.t1 等骨骼缩放表达式）仍然生效。
+        if (!this.initialized) {
+            return false;
+        }
         return this.activeController.isDeprecatedMode();
     }
 
