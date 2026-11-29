@@ -1,0 +1,32 @@
+modLoader="javafml"
+loaderVersion="[3,)"
+license="All rights reserved"
+issueTrackerURL="https://github.com/YesSteveModel/YSM-Wiki-Issues/issues"
+
+[[mods]]
+modId="yes_steve_model"
+version="2.6.5-neoforge+mc1.21.1"
+displayName="Yes Steve Model"
+displayURL="https://ysm.cfpa.team/"
+# updateJSONURL="https://change.me.example.invalid/updates.json"
+logoFile="yesstevemodel.png"
+credits="bernie-g (GeckoLib), fadookie (mclib), TT432 & SQwatermark (helped me solve many difficult problems)"
+authors="YS Group, TartaricAcid, TomatoPuddin, AryochiL"
+description="A mod based on GeckoLib that modifies the player model"
+
+[[accessTransformers]]
+file="META-INF/accesstransformer.cfg"
+
+[[dependencies.yes_steve_model]]
+modId="neoforge"
+mandatory=true
+versionRange="[3,)"
+ordering="NONE"
+side="BOTH"
+
+[[dependencies.yes_steve_model]]
+modId="minecraft"
+mandatory=true
+versionRange="[1.21.1,)"
+ordering="NONE"
+side="BOTH"

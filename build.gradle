@@ -1,0 +1,306 @@
+plugins {
+    id 'eclipse'
+    id 'idea'
+    id 'maven-publish'
+    id 'net.neoforged.gradle.userdev' version '7.1.27'
+}
+
+version = '2.6.5-NeoForge+mc1.21.1'
+group = 'com.elfmcys.yesstevemodel'
+
+sourceSets.main.resources { srcDir 'src/generated/resources' }
+
+base {
+    archivesName = 'ysm'
+}
+
+java.toolchain.languageVersion = JavaLanguageVersion.of(21)
+
+minecraft {
+    accessTransformers {
+        file 'src/main/resources/META-INF/accesstransformer.cfg'
+    }
+}
+
+runs {
+    configureEach {
+        systemProperty 'forge.logging.markers', 'REGISTRIES'
+        systemProperty 'forge.logging.console.level', 'debug'
+        modSource project.sourceSets.main
+    }
+
+    client {
+        jvmArguments '-XX:+IgnoreUnrecognizedVMOptions', '-XX:+AllowEnhancedClassRedefinition'
+        workingDirectory project.file('run/client_a')
+        systemProperty 'neoforge.enabledGameTestNamespaces', 'yes_steve_model'
+    }
+
+    client2 {
+        runType 'client'
+        jvmArguments '-XX:+IgnoreUnrecognizedVMOptions', '-XX:+AllowEnhancedClassRedefinition'
+        workingDirectory project.file('run/client_b')
+        arguments '--username', 'tartaric_acid'
+        systemProperty 'neoforge.enabledGameTestNamespaces', 'yes_steve_model'
+    }
+
+    server {
+        workingDirectory project.file('run/server')
+        systemProperty 'neoforge.enabledGameTestNamespaces', 'yes_steve_model'
+    }
+}
+
+repositories {
+    mavenCentral()
+    maven { url = 'https://repo.spongepowered.org/repository/maven-public/' }
+    flatDir { dir 'libs' }
+    maven { url = uri('https://jitpack.io') }
+}
+
+jarJar.enable()
+
+dependencies {
+    implementation "net.neoforged:neoforge:21.1.229"
+
+    // compileOnly dependencies from libs/ (optional mod compat)
+    compileOnly files('libs/elytraslot-neoforge-9.0.2+1.21.1.jar')
+    compileOnly files('libs/firstperson-neoforge-2.7.1-mc1.21.1.jar')
+    compileOnly files('libs/immersive_melodies-neoforge-0.6.4+1.21.1.jar')
+    compileOnly files('libs/player-animation-lib-2.0.4+1.21.1.jar')
+    compileOnly files('libs/touhoulittlemaid-1.5.3-neoforge+mc1.21.1.jar')
+    // TACZ: no NeoForge official 1.21.1 version
+    compileOnly files('libs/tacz-neoforge-1.21.1-1.1.8-r2.jar')
+    compileOnly files('libs/carryon-neoforge-1.21.1-2.2.4.4.jar')
+    compileOnly files('libs/theoneprobe-1.21_neo-12.0.8.jar')
+    compileOnly files('libs/curios-neoforge-9.5.1+1.21.1.jar')
+    compileOnly files('libs/sophisticatedcore-1.21.1-1.4.39.1852.jar')
+    compileOnly files('libs/sophisticatedbackpacks-1.21.1-3.25.45.1742.jar')
+    compileOnly files('libs/cosmeticarmorreworked-1.21.1-v1-neoforge.jar')
+    compileOnly files('libs/swem-1.21.1-1.6.9.jar')
+    compileOnly files('libs/simpleplanes-1.21.1-5.3.7.jar')
+    compileOnly files('libs/irons_spellbooks-1.21.1-3.15.6.jar')
+    compileOnly files('libs/ParCool-1.21.1-3.4.3.3-NF.jar')
+    compileOnly files('libs/immersive_aircraft-neoforge-1.4.3+1.21.1.jar')
+    compileOnly files('libs/bettercombat-neoforge-2.3.2+1.21.1.jar')
+    compileOnly files('libs/Jade-1.21.1-NeoForge-15.10.5.jar')
+    compileOnly files('libs/superbwarfare-1.21.1-0.8.8-final-neoforge.jar')
+    compileOnly files('libs/realcamera-1.21.1-neoforge-0.7.6-beta.jar')
+    compileOnly files('libs/SlashBladeResharped-2.0.3-1.21.1.jar')
+    // SlashBlade: no NeoForge 1.21.1 version
+    // compileOnly files('libs/SlashBlade-1.20.1-0.1.2.jar')
+    compileOnly files('libs/neoculus-mc1.21.1-1.8.7.jar')
+    compileOnly files('libs/geckolib-neoforge-1.21.1-4.8.4.jar')
+    compileOnly files('libs/create-1.21.1-6.0.10.jar')
+    compileOnly files('libs/simplehats-neoforge-1.21.1-0.4.0.jar')
+    compileOnly files('libs/accessories-neoforge-1.1.0-beta.53+1.21.1.jar')
+    compileOnly(annotationProcessor("io.github.llamalad7:mixinextras-common:0.3.6"))
+
+    /*
+    // cannot implementation due to unknown reason.
+    implementation (jarJar("com.github.OpenYSM:ImageStream:-SNAPSHOT")){
+        version { prefer "-SNAPSHOT" }
+    }
+     */
+    // using local jar instead.
+    implementation(files("libs/ImageStream--SNAPSHOT.jar"))
+    localRunRuntime(files("libs/ImageStream--SNAPSHOT.jar"))
+    jarJar(files("libs/ImageStream--SNAPSHOT.jar"))
+    jarJar("commons-codec:commons-codec:1.16.0")
+
+    implementation(jarJar("io.github.llamalad7:mixinextras-neoforge:0.3.6")) {
+        version { prefer "0.3.6" }
+    }
+    annotationProcessor 'org.spongepowered:mixin:0.8.7:processor'
+}
+
+
+tasks.jarJar.configure {
+    archiveClassifier = ''
+}
+
+tasks.register('compileNative') {
+    if (true) { // TODO
+        return false
+    }
+    def osName = System.getProperty("os.name").toLowerCase(Locale.ROOT)
+    def isWindows = osName.contains("win")
+    def isLinux = osName.contains("linux")
+    def isMac = osName.contains("mac")
+    def isCI = System.getenv("GITHUB_ACTIONS") == "true"
+
+    def generatedBase = file("src/generated/resources/META-INF/native")
+    def cmake = isWindows ? "cmake.exe" : "cmake"
+    if (!isCI && isMac) cmake = "/opt/local/bin/cmake"
+
+    inputs.dir("src/main/native")
+    outputs.dir(generatedBase)
+
+    onlyIf {
+        try {
+            return [cmake, "--version"].execute().waitFor() == 0
+        } catch (ignored) {
+            println "CMake not found."
+            return false
+        }
+    }
+
+    doLast {
+        def configs
+        if (isWindows) configs = [[arch: "x64", folder: "windows-x64"], [arch: "Win32", folder: "windows-x86"]]
+        else if (isMac) configs = [[arch: "x86_64", folder: "macos-x64"], [arch: "arm64", folder: "macos-arm64"]]
+        else if (isLinux) configs = [[arch: "x64", folder: "linux-x64"]]
+        else configs = []
+
+        def libName = isWindows ? "ysm-core.dll" : (isMac ? "libysm-core.dylib" : "libysm-core.so")
+
+        configs.each { conf ->
+            def buildDir = file("${project.buildDir}/cmake-temp/${conf.folder}")
+            def targetDir = file("${generatedBase}/${conf.folder}")
+            buildDir.mkdirs()
+
+            def configArgs = [cmake, "-S", projectDir.absolutePath, "-B", buildDir.absolutePath, "-DCMAKE_BUILD_TYPE=Release"]
+            if (isWindows) {
+                if (isCI) configArgs += ["-G", "Visual Studio 17 2022"]
+                configArgs += ["-A", conf.arch]
+            } else if (isMac) {
+                configArgs += "-DCMAKE_OSX_ARCHITECTURES=${conf.arch}"
+            }
+            exec { commandLine configArgs }
+
+            exec { commandLine cmake, "--build", buildDir.absolutePath, "--config", "Release" }
+
+            def builtFile = isWindows ? file("${buildDir}/Release/${libName}") : file("${buildDir}/${libName}")
+            if (!builtFile.exists()) throw new GradleException("File not found: ${builtFile}")
+
+            targetDir.mkdirs()
+            copy {
+                from builtFile
+                into targetDir
+            }
+        }
+    }
+}
+
+processResources.dependsOn compileNative
+
+
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = 'UTF-8'
+    options.compilerArgs << '-Xmaxerrs' << '500' << '-Xlint:deprecation' << '-Xlint:unchecked'
+}
+
+/*
+jarJar at current version has a bug that causes it to fail on Java 21 when repackaging some dependencies (e.g. ImageStream), so we need to bypass jarJar to avoid dependencies build failure.
+If you aren't using Java 21, you can just run `./gradlew jarJar` to get a server jar with dependencies repackaged by jarJar, which is more compatible with older Java versions. The 'serverjar' task is meant to be a workaround for Java 21 users until jarJar is updated to support it.
+ */
+tasks.register('serverjar') {
+    group = 'build'
+    description = 'Builds a server-ready jar with bundled dependencies (jar-in-jar)'
+    dependsOn tasks.named('jar')
+
+    def imageStreamJar = file('libs/ImageStream--SNAPSHOT.jar')
+    def commonCodecJar = configurations.runtimeClasspath.resolve().find { it.name.startsWith('commons-codec') && it.name.endsWith('.jar') }
+
+    doLast {
+        def jarTask = tasks.named('jar', Jar).get()
+        def sourceJar = jarTask.archiveFile.get().asFile
+        def destDir = layout.buildDirectory.dir('libs').get().asFile
+        def serverJar = new File(destDir, "${base.archivesName.get()}-${project.version}-server.jar")
+        def mergedDir = new File(layout.buildDirectory.get().asFile, 'tmp/serverjar/merged')
+        def repackDir = new File(layout.buildDirectory.get().asFile, 'tmp/serverjar/repack')
+
+        delete mergedDir
+        delete repackDir
+        mergedDir.mkdirs()
+        repackDir.mkdirs()
+
+        // expand main jar
+        copy {
+            from zipTree(sourceJar)
+            into mergedDir
+        }
+
+        // expand ImageStream
+        if (imageStreamJar.exists()) {
+            copy {
+                duplicatesStrategy = DuplicatesStrategy.EXCLUDE
+                from zipTree(imageStreamJar)
+                into mergedDir
+            }
+        }
+
+        if (commonCodecJar.exists()) {
+            copy {
+                duplicatesStrategy = DuplicatesStrategy.EXCLUDE
+                from zipTree(commonCodecJar)
+                into mergedDir
+            }
+        }
+
+
+        // repack (copy to flatten directory structure before ant.jar)
+        copy {
+            from mergedDir
+            into repackDir
+        }
+
+        ant.jar(destfile: serverJar, basedir: repackDir)
+
+        delete mergedDir
+        delete repackDir
+
+        println "Server jar created: ${serverJar.absolutePath} (${serverJar.length()} bytes)"
+    }
+}
+
+tasks.register('clientjar') {
+    group = 'build'
+    description = 'Builds a client-ready jar with bundled dependencies (jar-in-jar)'
+    dependsOn tasks.named('jar')
+
+    def imageStreamJar = file('libs/ImageStream--SNAPSHOT.jar')
+
+    doLast {
+        def jarTask = tasks.named('jar', Jar).get()
+        def sourceJar = jarTask.archiveFile.get().asFile
+        def destDir = layout.buildDirectory.dir('libs').get().asFile
+        def serverJar = new File(destDir, "${base.archivesName.get()}-${project.version}-client.jar")
+        def mergedDir = new File(layout.buildDirectory.get().asFile, 'tmp/clientjar/merged')
+        def repackDir = new File(layout.buildDirectory.get().asFile, 'tmp/clientjar/repack')
+
+        delete mergedDir
+        delete repackDir
+        mergedDir.mkdirs()
+        repackDir.mkdirs()
+
+        // expand main jar
+        copy {
+            from zipTree(sourceJar)
+            into mergedDir
+        }
+
+        // expand ImageStream
+        if (imageStreamJar.exists()) {
+            copy {
+                duplicatesStrategy = DuplicatesStrategy.EXCLUDE
+                from zipTree(imageStreamJar)
+                into mergedDir
+            }
+        }
+
+
+        // repack (copy to flatten directory structure before ant.jar)
+        copy {
+            from mergedDir
+            into repackDir
+        }
+
+        ant.jar(destfile: serverJar, basedir: repackDir)
+
+        delete mergedDir
+        delete repackDir
+
+        println "Client jar created: ${serverJar.absolutePath} (${serverJar.length()} bytes)"
+    }
+}
+
+
