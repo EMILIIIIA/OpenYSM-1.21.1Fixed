@@ -39,6 +39,9 @@ public class MaidAnimationRoulette {
         Entity entity = ((EntityHitResult) hitResult).getEntity();
         if (entity instanceof EntityMaid) {
             MaidCapability cap = entity.getCapability(MaidCapabilityProvider.MAID_CAP);
+            if (cap == null) {
+                return;
+            }
             ModelAssembly modelAssembly = cap.getModelAssembly();
             if (modelAssembly != null && !modelAssembly.getModelData().getModelProperties().getExtraAnimation().isEmpty()) {
                 if (Minecraft.getInstance().screen == null) {

@@ -26,6 +26,11 @@ public class MaidClientTickEvent {
 
     private void tickMaidModel(EntityMaid entityMaid) {
         MaidCapability cap = entityMaid.getCapability(MaidCapabilityProvider.MAID_CAP);
-        if(cap != null) return;
+        if (cap == null) {
+            return;
+        }
+        // 还原官方行为：主人自己的女仆每 tick 标记一次 extra render，
+        // 原实现是 `if (cap != null) return;` 的空方法，这个标记永远不会被打上。
+        cap.setExtraRenderFlag(true);
     }
 }
