@@ -15,6 +15,7 @@ import com.elfmcys.yesstevemodel.resource.YSMBinaryDeserializer;
 import com.elfmcys.yesstevemodel.resource.YSMBinarySerializer;
 import com.elfmcys.yesstevemodel.resource.YSMFolderDeserializer;
 import com.elfmcys.yesstevemodel.resource.pojo.RawYsmModel;
+import com.elfmcys.yesstevemodel.util.DigestUtil;
 import com.elfmcys.yesstevemodel.util.YSMNativeHelper;
 import com.elfmcys.yesstevemodel.util.YSMThreadPool;
 import com.google.common.util.concurrent.RateLimiter;
@@ -38,6 +39,7 @@ import net.neoforged.neoforge.server.ServerLifecycleHooks;
 import net.neoforged.neoforgespi.locating.IModFile;
 import org.apache.commons.lang3.tuple.Pair;
 import org.jetbrains.annotations.Nullable;
+import rip.ysm.legacy.YesModelUtils;
 import rip.ysm.security.YSMByteBuf;
 import rip.ysm.security.YsmCrypt;
 
@@ -46,6 +48,7 @@ import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.ByteBuffer;
+import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.DirectoryStream;
 import java.nio.file.Files;
@@ -140,7 +143,38 @@ public final class ServerModelManager {
         public Map<String, Map<String, String>> lang;
     }
 
+    private static final Object SCAN_LOCK = new Object();
+    private static volatile boolean modelScanDone = false;
+    @Nullable
+    private static volatile ModelLoadResult lastModelLoadResult = null;
+
+    /**
+     * 启动阶段用：已经完整扫过一遍就直接返回。
+     * 原来 common setup 里 reloadPacks() 被调用两次、服务器启动时 loadModels() 又扫一次，
+     * 等于把 ~900 个模型完整解析 3 遍（日志里同一批错误也正好出现 3 次），启动明显变慢。
+     */
+    public static void ensureLoaded() throws IOException {
+        if (modelScanDone) {
+            return;
+        }
+        synchronized (SCAN_LOCK) {
+            if (modelScanDone) {
+                return;
+            }
+            reloadPacksInternal();
+        }
+    }
+
+    /** 强制重扫（/ysm reload、模型目录变动等场景） */
     public static void reloadPacks() throws IOException {
+        synchronized (SCAN_LOCK) {
+            modelScanDone = false;
+            lastModelLoadResult = null;
+            reloadPacksInternal();
+        }
+    }
+
+    private static void reloadPacksInternal() throws IOException {
         if (!CACHE_NAME_INFO.isEmpty() && CACHE_NAME_INFO instanceof HashMap<String, ServerModelData>)
             CACHE_NAME_INFO.clear();
         if (!AUTH_MODELS.isEmpty() && AUTH_MODELS instanceof HashSet<String>)
@@ -446,6 +480,18 @@ public final class ServerModelManager {
     }
 
     public static boolean nativeLoadModels(Object callback) {
+        synchronized (SCAN_LOCK) {
+            ModelLoadResult cached = lastModelLoadResult;
+            if (modelScanDone && cached != null) {
+                // 复用上次扫描结果，避免重复解析全部模型
+                onModelLoadComplete(cached, callback);
+                return true;
+            }
+            return nativeLoadModelsInternal(callback);
+        }
+    }
+
+    private static boolean nativeLoadModelsInternal(Object callback) {
         try {
             Map<String, ServerModelData> loadedModels = new LinkedHashMap<>();
             Set<String> authIds = new HashSet<>();
@@ -474,6 +520,8 @@ public final class ServerModelManager {
             ModelLoadResult result = new ModelLoadResult(true, null, loadedModels, authIds.toArray(new String[0]));
             AUTH_MODELS = authIds;
 
+            lastModelLoadResult = result;
+            modelScanDone = true;
             onModelLoadComplete(result, callback);
             return true;
         } catch (Exception e) {
@@ -505,10 +553,30 @@ public final class ServerModelManager {
                         String relativePath = baseDir.relativize(path).toString().replace('\\', '/');
                         String modelId = /*relativePath.substring(0, relativePath.length() - 4)*/relativePath;
                         byte[] raw = Files.readAllBytes(path);
-                        byte[] decrypted = YsmCrypt.decryptYsmFile(raw);
-                        try (YSMBinaryDeserializer deserializer = new YSMBinaryDeserializer(decrypted)) {
-                            RawYsmModel rawModel = deserializer.deserializeKeepOpen();
-                            deserializer.parseYSMFooter(rawModel); //只用于gui展示数据
+                        RawYsmModel rawModel = deserializeYsmFile(raw);
+                        if (rawModel != null) {
+                            normalizeModel(rawModel, modelId, raw);
+                            ServerModelData data = processAndCacheModel(modelId, rawModel, cacheDir, isAuth, validCaches);
+                            if (data != null) {
+                                loaded.put(modelId, data);
+                                if (isAuth) authIds.add(modelId);
+                            }
+                        }
+                    } else if (fileName.endsWith(".zip")) {
+                        // 模型包也常以 .zip 分发（内含 ysm.json 或 models/ + textures/ 目录），
+                        // 官方 YSM 会把这些 zip 也当成模型加载；移植版原来只认 .ysm 和 ysm.json 目录。
+                        // 另外不少中文模型包的 zip 条目名是 GBK（没有 UTF-8 标志位），
+                        // 直接 FileSystems.newFileSystem 会抛 "invalid CEN header (bad entry name)"，
+                        // 所以这里自己按 UTF-8 → GBK 依次尝试读取条目。
+                        String relativePath = baseDir.relativize(path).toString().replace('\\', '/');
+                        String modelId = relativePath;
+                        Map<String, byte[]> zipFiles = readModelZip(path);
+                        if (zipFiles.isEmpty()) {
+                            throw new IllegalStateException("empty model zip");
+                        }
+                        try (YSMFolderDeserializer deserializer = new YSMFolderDeserializer(zipFiles)) {
+                            RawYsmModel rawModel = deserializer.deserialize();
+                            normalizeModel(rawModel, modelId, Files.readAllBytes(path));
                             ServerModelData data = processAndCacheModel(modelId, rawModel, cacheDir, isAuth, validCaches);
                             if (data != null) {
                                 loaded.put(modelId, data);
@@ -522,6 +590,160 @@ public final class ServerModelManager {
             });
         } catch (Exception e) {
             YesSteveModel.LOGGER.error("Failed to walk directory: " + baseDir, e);
+        }
+    }
+
+    /**
+     * 按 YSGP 头部区分 .ysm 容器版本，再走对应的解析路径：
+     *  - crypto 3：BOM + "YSGP\r\n\r\n-" 的新版加密容器（YsmCrypt + YSMBinaryDeserializer）
+     *  - crypto 1/2："YSGP" + 大端版本号 + 16 字节 MD5 + AES/Deflate 负载的老版容器（YesModelUtils）
+     * 移植版原来对所有 .ysm 一律按 crypto 3 处理，老容器全部抛
+     * "Corrupted YSM file: File hash mismatch." 被 catch 掉（日志里 384 条），
+     * 这就是"同一批模型包官方 YSM 能认 900 多个、这边只认 500 多个"的原因。
+     */
+    @Nullable
+    private static RawYsmModel deserializeYsmFile(byte[] raw) throws Exception {
+        int cryptoVersion = YesModelUtils.getYsmCryptoVersion(raw);
+        if (cryptoVersion == 3) {
+            byte[] decrypted = YsmCrypt.decryptYsmFile(raw);
+            try (YSMBinaryDeserializer deserializer = new YSMBinaryDeserializer(decrypted)) {
+                RawYsmModel rawModel = deserializer.deserializeKeepOpen();
+                deserializer.parseYSMFooter(rawModel); //只用于gui展示数据
+                return rawModel;
+            }
+        }
+        if (cryptoVersion == 1 || cryptoVersion == 2) {
+            Map<String, byte[]> files = YesModelUtils.input(raw);
+            if (files == null || files.isEmpty()) {
+                throw new IllegalStateException("Legacy YSM container could not be unpacked (crypto=" + cryptoVersion + ")");
+            }
+            try (YSMFolderDeserializer deserializer = new YSMFolderDeserializer(files)) {
+                return deserializer.deserialize();
+            }
+        }
+        throw new IllegalStateException("Unknown YSM container format (crypto=" + cryptoVersion + ")");
+    }
+
+    /**
+     * 读取模型 zip 的条目。很多中文模型包的条目名是 GBK 且没有 UTF-8 标志位，
+     * FileSystems.newFileSystem 会直接抛 "invalid CEN header (bad entry name)"，
+     * 所以这里按 UTF-8 / GBK 依次尝试，取"看起来像模型"（有 ysm.json 或 main.json）的那次。
+     */
+    private static Map<String, byte[]> readModelZip(Path path) {
+        Map<String, byte[]> utf8 = readZipEntries(path, StandardCharsets.UTF_8);
+        if (looksLikeModelEntries(utf8)) {
+            return utf8;
+        }
+        Map<String, byte[]> gbk = readZipEntries(path, Charset.forName("GBK"));
+        Map<String, byte[]> best = looksLikeModelEntries(gbk) ? gbk : (utf8.isEmpty() ? gbk : utf8);
+        if (looksLikeModelEntries(best)) {
+            return best;
+        }
+        // 有些 zip 外面多套了一层目录（如 violet/models/main.json、2b/ysm.json），
+        // 把统一的前缀目录剥掉再试一次。
+        Map<String, byte[]> unwrapped = unwrapSingleRoot(best);
+        if (unwrapped != null && looksLikeModelEntries(unwrapped)) {
+            return unwrapped;
+        }
+        return best;
+    }
+
+    @Nullable
+    private static Map<String, byte[]> unwrapSingleRoot(Map<String, byte[]> files) {
+        String root = null;
+        for (String name : files.keySet()) {
+            if (isJunkZipEntry(name)) {
+                continue;
+            }
+            int slash = name.indexOf('/');
+            if (slash <= 0) {
+                return null; // 存在顶层文件，说明没有统一前缀
+            }
+            String head = name.substring(0, slash);
+            if (root == null) {
+                root = head;
+            } else if (!root.equals(head)) {
+                return null;
+            }
+        }
+        if (root == null) {
+            return null;
+        }
+        Map<String, byte[]> out = new LinkedHashMap<>();
+        int cut = root.length() + 1;
+        for (Map.Entry<String, byte[]> entry : files.entrySet()) {
+            String name = entry.getKey();
+            if (isJunkZipEntry(name) || name.length() <= cut) {
+                continue;
+            }
+            out.put(name.substring(cut), entry.getValue());
+        }
+        return out;
+    }
+
+    /** 压缩包里常见的垃圾条目（macOS 打包残留、缩略图缓存等），会影响"统一前缀"判断。 */
+    private static boolean isJunkZipEntry(String name) {
+        String base = name.substring(name.lastIndexOf('/') + 1);
+        return base.isEmpty()
+                || base.startsWith(".")
+                || base.equalsIgnoreCase("Thumbs.db")
+                || name.startsWith("__MACOSX/");
+    }
+
+    private static boolean looksLikeModelEntries(Map<String, byte[]> files) {
+        // 注意：必须是"根层级"的条目，不能用 endsWith("main.json")，
+        // 否则 2b/models/main.json 这种套了一层目录的包会被误判为已经就绪，永远走不到剥壳逻辑。
+        return files.containsKey("ysm.json")
+                || files.containsKey("main.json")
+                || files.containsKey("models/main.json")
+                || files.containsKey("models/arm.json");
+    }
+
+    private static Map<String, byte[]> readZipEntries(Path path, Charset charset) {
+        Map<String, byte[]> files = new LinkedHashMap<>();
+        try (java.util.zip.ZipInputStream zis = new java.util.zip.ZipInputStream(Files.newInputStream(path), charset)) {
+            java.util.zip.ZipEntry entry;
+            while ((entry = zis.getNextEntry()) != null) {
+                if (entry.isDirectory()) {
+                    continue;
+                }
+                files.put(entry.getName(), zis.readAllBytes());
+            }
+        } catch (Exception e) {
+            YesSteveModel.LOGGER.debug("[YSM] zip read failed (" + charset + "): " + path, e);
+        }
+        return files;
+    }
+
+    /**
+     * 老格式模型（crypto 1/2、或内部 format&lt;16 的二进制模型）常常没有 sha256，
+     * 而 processAndCacheModel 依赖 sha256 做缓存键，缺了就会直接 return null（模型被丢弃）。
+     * 这里用原始文件字节补一个稳定 hash，并用文件名兜底补空名字。
+     */
+    private static void normalizeModel(RawYsmModel model, String modelId, byte[] fileBytes) {
+        if (model == null) {
+            return;
+        }
+        if (model.properties != null) {
+            String sha = model.properties.sha256;
+            if (sha == null || sha.isEmpty()) {
+                model.properties.sha256 = DigestUtil.sha256Hex(fileBytes);
+            }
+        }
+        if (model.metadata != null) {
+            String name = model.metadata.name;
+            if (name == null || name.isEmpty()) {
+                String fallback = modelId.replace('\\', '/');
+                int slash = fallback.lastIndexOf('/');
+                if (slash >= 0) {
+                    fallback = fallback.substring(slash + 1);
+                }
+                int dot = fallback.lastIndexOf('.');
+                if (dot > 0) {
+                    fallback = fallback.substring(0, dot);
+                }
+                model.metadata.name = fallback;
+            }
         }
     }
 

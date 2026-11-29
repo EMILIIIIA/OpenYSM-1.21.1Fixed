@@ -307,7 +307,7 @@ public class YSMFolderDeserializer implements AutoCloseable {
                 if (texData != null) {
                     ImageMeta meta = parseImageMeta(texData, texPath);
                     RawYsmModel.RawTexture rt = new RawYsmModel.RawTexture();
-                    rt.hash = sha256Hex(texData); // 计算原始数据的 hash
+                    rt.hash = sha256Hex(texData); // 璁＄畻鍘熷鏁版嵁鐨?hash
                     rt.width = meta.width();
                     rt.height = meta.height();
                     rt.imageFormat = meta.format();
@@ -1069,9 +1069,20 @@ public class YSMFolderDeserializer implements AutoCloseable {
         return finalFolderHash;
     }
 
+    private byte[] readLegacyResource(String... candidates) {
+        for (String candidate : candidates) {
+            byte[] data = readResource(candidate);
+            if (data != null) {
+                return data;
+            }
+        }
+        return null;
+    }
+
     private void parseLegacyFormat() {
-        byte[] mainData = readResource("main.json");
-        byte[] armData = readResource("arm.json");
+        // 鑰佹ā鍨嬫湁鐨勬妸璧勬簮鏀惧湪 models/ 瀛愮洰褰曢噷锛堟柊鐗堢洰褰曠粨鏋勬槸 models/main.json锛夛紝杩欓噷鍋氫竴灞傚厹搴?
+        byte[] mainData = readLegacyResource("main.json", "models/main.json");
+        byte[] armData = readLegacyResource("arm.json", "models/arm.json");
 
         if (mainData == null) {
             throw new RuntimeException("Legacy model missing main.json");
@@ -1082,7 +1093,8 @@ public class YSMFolderDeserializer implements AutoCloseable {
         List<String> pngFiles = new ArrayList<>();
         if (inMemoryFiles != null) {
             for (String pathKey : inMemoryFiles.keySet()) {
-                if (pathKey.endsWith(".png") && !pathKey.contains("/")) {
+                // 璐村浘涔熷彲鑳藉湪 textures/ 瀛愮洰褰曪紱avatar/ 涓嬫槸澶村儚锛屼笉绠楁ā鍨嬭创鍥?
+                if (pathKey.endsWith(".png") && !pathKey.startsWith("avatar/")) {
                     pngFiles.add(pathKey);
                 }
             }
@@ -1109,13 +1121,22 @@ public class YSMFolderDeserializer implements AutoCloseable {
             throw new RuntimeException("Legacy model requires at least one texture.");
         }
 
-        byte[] arrowData = readResource("arrow.json");
+        byte[] arrowData = readLegacyResource("arrow.json", "models/arrow.json");
         if (arrowData != null && !pngFiles.contains("arrow.png")) {
-            throw new RuntimeException("arrow.json is present but arrow.png is missing.");
+            boolean hasArrowPng = false;
+            for (String pngName : pngFiles) {
+                if (pngName.endsWith("arrow.png")) {
+                    hasArrowPng = true;
+                    break;
+                }
+            }
+            if (!hasArrowPng) {
+                throw new RuntimeException("arrow.json is present but arrow.png is missing.");
+            }
         }
 
-        // 这个可能不存在
-        byte[] infoData = readResource("info.json");
+        // 杩欎釜鍙兘涓嶅瓨鍦?
+        byte[] infoData = readLegacyResource("info.json", "models/info.json");
         if (infoData != null) {
             try {
                 JsonObject infoObj = JsonParser.parseString(new String(infoData, StandardCharsets.UTF_8)).getAsJsonObject();
@@ -1152,7 +1173,7 @@ public class YSMFolderDeserializer implements AutoCloseable {
 
         String[] animFiles = {"main.animation.json", "arm.animation.json", "extra.animation.json", "tac.animation.json", "carryon.animation.json", "slashblade.animation.json", "tlm.animation.json"};
         for (String fileName : animFiles) {
-            byte[] animData = readResource(fileName);
+            byte[] animData = readLegacyResource(fileName, "animations/" + fileName);
             if (animData != null) {
                 RawYsmModel.RawAnimationFile raf = parseAnimations(animData);
                 raf.fileHash = sha256Hex(animData);
@@ -1163,13 +1184,13 @@ public class YSMFolderDeserializer implements AutoCloseable {
             }
         }
 
-        // 箭矢
+        // 绠煝
         if (arrowData != null) {
             RawYsmModel.RawSubEntity arrowSub = new RawYsmModel.RawSubEntity();
             arrowSub.identifier = "arrow";
             arrowSub.model = parseGeometry(arrowData, 3);
 
-            byte[] arrowTexData = readResource("arrow.png");
+            byte[] arrowTexData = readLegacyResource("arrow.png", "textures/arrow.png");
             if (arrowTexData != null) {
                 ImageMeta meta = parseImageMeta(arrowTexData, "arrow.png");
                 RawYsmModel.RawTexture rt = new RawYsmModel.RawTexture();
@@ -1183,7 +1204,7 @@ public class YSMFolderDeserializer implements AutoCloseable {
                 arrowSub.textures.put(rt.name, rt);
             }
 
-            byte[] arrowAnimData = readResource("arrow.animation.json");
+            byte[] arrowAnimData = readLegacyResource("arrow.animation.json", "animations/arrow.animation.json");
             if (arrowAnimData != null) {
                 RawYsmModel.RawAnimationFile raf = parseAnimations(arrowAnimData);
                 raf.fileHash = sha256Hex(arrowAnimData);

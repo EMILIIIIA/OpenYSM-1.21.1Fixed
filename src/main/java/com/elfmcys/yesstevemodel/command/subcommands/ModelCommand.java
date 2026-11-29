@@ -124,6 +124,14 @@ public class ModelCommand {
 
     private static int reloadAllPack(CommandContext<CommandSourceStack> context) {
         StopWatch watch = StopWatch.createStarted();
+        try {
+            // 强制重扫：loadModels() 现在会复用上次扫描结果，重载命令必须先让扫描缓存失效
+            ServerModelManager.reloadPacks();
+        } catch (Exception e) {
+            YSMMessageFormatter.sendServerMessage(context.getSource(),
+                    YSMMessageFormatter.withPrefix(Component.literal("YSM reload failed: " + e)), true);
+            return 0;
+        }
         if (!ServerModelManager.loadModels(result -> {
             if (result.getErrorMessage() != null) {
                 YSMMessageFormatter.sendServerMessage(context.getSource(), YSMMessageFormatter.withPrefix(result.getErrorMessage()), true);

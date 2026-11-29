@@ -18,7 +18,7 @@ public final class CommonEvent {
             return ClientCommonInit.nativeInit();
         }
         try {
-            ServerModelManager.reloadPacks();
+            ServerModelManager.ensureLoaded();
         } catch (IOException e) {
             throw new RuntimeException(e);
         }
@@ -37,7 +37,8 @@ public final class CommonEvent {
                     ClientCommonInit.init();
                 }
                 try {
-                    ServerModelManager.reloadPacks();
+                    // 客户端上面 ClientCommonInit.init() 已经扫过；这里用 ensureLoaded() 避免重复扫第二遍
+                    ServerModelManager.ensureLoaded();
                 } catch (IOException e) {
                     throw new RuntimeException(e);
                 }

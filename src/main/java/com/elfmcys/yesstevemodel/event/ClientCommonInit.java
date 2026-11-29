@@ -14,7 +14,7 @@ public final class ClientCommonInit {
     public static Object nativeInit() {
         ClientModelManager.loadDefaultModel();
         try {
-            ServerModelManager.reloadPacks();
+            ServerModelManager.ensureLoaded();
         } catch (IOException e) {
             throw new RuntimeException(e);
         }
@@ -25,7 +25,7 @@ public final class ClientCommonInit {
         TouhouMaidCompat.init();
         ClientModelManager.loadDefaultModel();
         try {
-            ServerModelManager.reloadPacks();
+            ServerModelManager.ensureLoaded();
         } catch (IOException e) {
             throw new RuntimeException(e);
         }

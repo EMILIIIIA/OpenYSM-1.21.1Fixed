@@ -307,7 +307,7 @@ public class YSMBinaryDeserializer implements AutoCloseable{
             }
         }
 
-        parseYSMJson();
+        tryParseYSMJson();
     }
 
     private void deserializeModern() {
@@ -363,7 +363,7 @@ public class YSMBinaryDeserializer implements AutoCloseable{
         }
         assignMainModels(tempMainModels);
 
-        parseYSMJson();
+        tryParseYSMJson();
     }
 
     private void parseSubEntity(Map<String, RawYsmModel.RawSubEntity> targetMap, String categoryName, int index) {
@@ -494,6 +494,20 @@ public class YSMBinaryDeserializer implements AutoCloseable{
         geo.footerPad3 = reader.readVarInt();
 
         return geo;
+    }
+
+    /**
+     * 老格式（format&lt;16）里 ysm.json 段是可选/可缺的：不少老模型文件在
+     * parseYSMJson 时会读到缓冲区末尾（IndexOutOfBoundsException）——
+     * 这不该让整个模型作废，骨骼/贴图/动画其实已经解析完了。
+     * 这里吞掉异常并打一行警告，元数据后续用文件名兜底。
+     */
+    private void tryParseYSMJson() {
+        try {
+            parseYSMJson();
+        } catch (Exception e) {
+            System.out.println("[YSM] warning: ysm.json section unreadable for format " + format + ": " + e);
+        }
     }
 
     private void parseYSMJson() {
