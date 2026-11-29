@@ -57,7 +57,11 @@ Minecraft **1.21.1 / NeoForge** 上的 YesSteveModel（YSM）客户端与服务�
   导致换装/换脸开关作用不到玩家骨骼
 - **并行层加法叠加导致抖动**：自动创建的并行 slot（老格式模型没有 controller 数据）改为**覆盖式**应用，
   修复亚托莉、香子兰等模型头发/呆毛高频抽搐（数据驱动的控制器仍保留官方加法语义）
-- 动画长度为 `Infinity` / `NaN` / `0` 时兜底为 1 tick，避免 NaN 骨架变换
+- **换装开关 / 滑翔姿态 / 表情三者顺序冲突**：`pre_parallel` 剪辑里既有“前置姿态偏移”又有
+  “换装可见性缩放”，对应用时机要求相反。现按 `main → pre_parallel(仅缩放) → parallel` 三段应用，
+  且延后的缩放只对“本帧未被其它控制器缩放过”的骨骼生效。
+  修复：真红/小黑换装无效、换装闪回、三月七表情失效、鞘翅飞行站姿、扫帚消失
+- 非有限 / ≤0 的动画长度兜底为 **1200 tick**（原先 1 tick 会让常驻叠加层反复回卷，表现为开关闪回）
 
 ---
 
@@ -80,6 +84,12 @@ $env:JAVA_HOME = "C:\Program Files\Eclipse Adoptium\jdk-21.0.12.101-hotspot"
 - 极少数老格式模型（`format <= 15`）的 `parallel` 剪辑本身数据畸形（0 骨骼 / 长度为 `Infinity`），
   会在日志里留下解析告警，但已不会影响其它骨骼
 - 模型选择界面的预览每次切换模型都会重建实例，动画从 0 开始，观感上像"跳帧"
+- 首次进服客户端需要下载整份模型缓存（本机实测约 772 MB，客户端落盘约 3 GB）。
+  服务端 `config/yes_steve_model-server.toml` 的 `BandwidthLimit` 默认只有 5（Mbps，且全局共享），
+  首次下发约需 20 分钟以上；建议调到 50~100。缓存按模型哈希命中，正常情况下只需下载一次
+- 与原版差异：本构建是纯 Java 实现（原版用 `ysm-core` 原生库），缺少官方那两个 mixin
+  （`NetworkRegistryMixin`、`AbstractSliderButtonAccessor`），因此**没有** MODERN 轮盘设置面板；
+  详见 [CHANGELOG.md](CHANGELOG.md)
 
 ---
 

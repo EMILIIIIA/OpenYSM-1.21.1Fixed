@@ -36,6 +36,9 @@ public class PlayerAnimationController {
 
     @SuppressWarnings({"rawtypes", "unchecked"})
     private static void registerControllers() {
+        // pre_parallel 必须最先注册：它的旋转/位移是“前置层”，要留给 main 的常规/滑翔姿态覆盖。
+        // 但它的缩放通道（换装、换脸的骨骼可见性表达式）需要延后到其它控制器之后应用，
+        // 具体由 AnimationProcessor.tickAnimation 里的 deferredScale 阶段处理。
         registerParallelController("pre_parallel", (animationEntryKey, entity, linkedAnimationName) -> new CompositeAnimationController(entity, animationEntryKey, 0.0f, linkedAnimationName != null ? new NamedAnimationPredicate(linkedAnimationName) : StopAnimationPredicate.INSTANCE));
         ParcoolCompat.getControllerFactory().ifPresent(controllerFactory -> {
             registerController("parcool", controllerFactory);

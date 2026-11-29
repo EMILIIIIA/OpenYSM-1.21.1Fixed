@@ -48,6 +48,11 @@ public class AnimationProcessor<TEntity extends Entity> {
 
     private final ArrayDeque<BoneTopLevelSnapshot> modelRendererList = new ArrayDeque<>();
 
+    // 需要在其它控制器之后单独应用“缩放通道”的控制器（player.pre_parallel_*）：
+    // 这些剪辑的缩放表达式是换装/换脸的骨骼可见性开关，必须最后应用才不会被常规动画覆盖；
+    // 而它们的旋转/位移仍留在原位置，避免覆盖 main 的滑翔等状态姿态。
+    private final java.util.List<IAnimationController<?>> deferredScaleControllers = new java.util.ArrayList<>();
+
     private final VariableStorage animationStorage = new VariableStorage();
 
     private final AudioPlayerManager audioPlayerManager = new AudioPlayerManager();
@@ -80,7 +85,17 @@ public class AnimationProcessor<TEntity extends Entity> {
         AnimationData manager = this.animatable.getAnimationData();
         int controllerCount = 0;
         int boneTransformCount = 0;
+        boolean scaleFlushed = false;
         for (IAnimationController controller : manager.getAnimationControllers()) {
+            String controllerName = controller.getName();
+            // pre_parallel 的缩放通道要在 main 之后、parallel 之前应用：
+            //   - 在 main 之前 → 换装开关被常规动画覆盖（真红/小黑点了没反应）
+            //   - 在 parallel 之后 → 会把 parallel 的表情可见性又盖回去（三月七表情失效）
+            // 旋转/位移仍留在原位（main 之前），否则会盖掉滑翔等状态姿态（鞘翅站桩）。
+            if (!scaleFlushed && controllerName != null && controllerName.startsWith("player.parallel_")) {
+                flushDeferredScale(evaluator, seekTime);
+                scaleFlushed = true;
+            }
             if (this.needsInit) {
                 controller.init(this.bones, this.initExpressions);
             }
@@ -89,6 +104,10 @@ public class AnimationProcessor<TEntity extends Entity> {
                 controllerCount++;
             }
             boolean deprecatedMode = controller.isDeprecatedMode();
+            boolean deferScale = controllerName != null && controllerName.startsWith("player.pre_parallel_");
+            if (deferScale) {
+                this.deferredScaleControllers.add(controller);
+            }
             controller.forEachTransform(provider -> {
                 BoneTopLevelSnapshot snapshot = ((BoneTransformProvider) provider).getBoneTarget();
                 if (!snapshot.isCurrentlyRunningAnimation) {
@@ -118,16 +137,22 @@ public class AnimationProcessor<TEntity extends Entity> {
                     snapshot.mostRecentResetPositionTick = seekTime;
                     value2.applyLinearBlendTo(snapshot.position);
                 });
-                ((BoneTransformProvider) provider).getScale(evaluator).ifPresent(value3 -> {
-                    if (!snapshot.isCurrentlyRunningScaleAnimation) {
-                        snapshot.isCurrentlyRunningScaleAnimation = true;
-                        snapshot.scale.set(1.0f, 1.0f, 1.0f);
-                    }
-                    snapshot.mostRecentResetScaleTick = seekTime;
-                    value3.applyLinearBlendTo(snapshot.scale);
-                });
+                if (!deferScale) {
+                    ((BoneTransformProvider) provider).getScale(evaluator).ifPresent(value3 -> {
+                        if (!snapshot.isCurrentlyRunningScaleAnimation) {
+                            snapshot.isCurrentlyRunningScaleAnimation = true;
+                            snapshot.scale.set(1.0f, 1.0f, 1.0f);
+                        }
+                        snapshot.mostRecentResetScaleTick = seekTime;
+                        value3.applyLinearBlendTo(snapshot.scale);
+                    });
+                }
             });
             boneTransformCount++;
+        }
+        // 兜底：若模型没有 parallel 控制器，则循环结束后再应用（保证开关仍然生效）
+        if (!scaleFlushed) {
+            flushDeferredScale(evaluator, seekTime);
         }
         this.needsInit = false;
         if (z) {
@@ -195,9 +220,42 @@ public class AnimationProcessor<TEntity extends Entity> {
         postProcess(evaluator);
     }
 
+    /**
+     * 应用被延后的 pre_parallel 缩放通道（换装/换脸的骨骼可见性）。
+     * 时机：main 之后、parallel 之前——早于 main 会被常规动画覆盖，晚于 parallel 又会盖掉表情可见性。
+     */
+    private void flushDeferredScale(ExpressionEvaluator<AnimationContext<?>> evaluator, float seekTime) {
+        if (this.deferredScaleControllers.isEmpty()) {
+            return;
+        }
+        for (IAnimationController<?> deferred : this.deferredScaleControllers) {
+            deferred.forEachTransform(provider -> {
+                BoneTopLevelSnapshot snapshot = ((BoneTransformProvider) provider).getBoneTarget();
+                // 只对“本帧还没被其它控制器缩放过”的骨骼生效：
+                //   - 换装/换脸部件（Apron、Dress、眼镜等）只有 pre_parallel 会缩放 → 开关生效
+                //   - 例如扫帚骨骼在 elytra_fly 里由 main 缩放 → 保留状态动画的值，不会被开关表达式盖掉
+                if (snapshot.isCurrentlyRunningScaleAnimation) {
+                    return;
+                }
+                if (!snapshot.isCurrentlyRunningAnimation) {
+                    snapshot.isCurrentlyRunningAnimation = true;
+                    this.modelRendererList.add(snapshot);
+                }
+                ((BoneTransformProvider) provider).getScale(evaluator).ifPresent(value3 -> {
+                    if (!snapshot.isCurrentlyRunningScaleAnimation) {
+                        snapshot.isCurrentlyRunningScaleAnimation = true;
+                        snapshot.scale.set(1.0f, 1.0f, 1.0f);
+                    }
+                    snapshot.mostRecentResetScaleTick = seekTime;
+                    value3.applyLinearBlendTo(snapshot.scale);
+                });
+            });
+        }
+        this.deferredScaleControllers.clear();
+    }
+
     @Nullable
-    public IBone getBone(int i) {
-        BoneTopLevelSnapshot renderer = this.boneById.get(i);
+    public IBone getBone(int i) {        BoneTopLevelSnapshot renderer = this.boneById.get(i);
         return renderer != null ? renderer.bone : null;
     }
 

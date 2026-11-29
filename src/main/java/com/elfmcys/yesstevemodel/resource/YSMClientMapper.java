@@ -479,12 +479,17 @@ public class YSMClientMapper {
                 }
             else blendWeight = null;
 
-            // 老格式（format <= 15）里有些动画的长度字段会解析成 Infinity / NaN / 0，
-            // 这类动画当作循环动画播放时每帧插值结果都是 NaN，表现为头发、耳朵等部位高频抽搐。
-            // 给一个安全的兜底长度，避免污染骨架变换。
+            // 有些动画的长度字段会解析成 Infinity / NaN / 0（老格式与部分新格式模型都有）。
+            //
+            // 这类剪辑绝大多数是“常驻叠加层”：关键帧集中在 t=0，表达的是换装/换脸的骨骼缩放条件
+            // （例如 pre_parallel0 里的 Apron scl = v.roaming.apron）。
+            //
+            // 之前兜底成 1 tick 会让循环在 1 tick 内反复回卷，变换时有时无：
+            // 表现出来就是“点了开关闪一下新外观又退回”。这里改成足够长的固定时长，
+            // 让 t=0 的关键帧作为常量持续生效（同时仍避免 NaN 污染骨架）。
             float animLengthTicks = ra.length * 20.0f;
             if (!Float.isFinite(animLengthTicks) || animLengthTicks <= 0.0f) {
-                animLengthTicks = 1.0f;
+                animLengthTicks = 1200.0f;
             }
             Animation anim = new Animation(ra.name, animLengthTicks, loopMode, blendWeight, null, null, null, boneAnims.toArray(new BoneAnimation[0]), soundEffects.toArray(new EventKeyFrame[0]), new ParticleEventKeyFrame[0], timelineEvents.toArray(new EventKeyFrame[0]));
             result.put(ra.name, anim);
