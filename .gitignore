@@ -21,7 +21,20 @@ build
 # other
 eclipse
 run
+runs
 
 # Files from Forge MDK
 forge*changelog.txt
+
+# 本地编译期依赖（约 209 MB，不入库；用 scripts/sync-libs.ps1 从 mods 目录同步）
+libs/*.jar
+!libs/README.md
+
+# 构建产物
+dist/
+
+# 解密/调试产物
+*.decrypted.bin
+*.log
+*.bak
 
