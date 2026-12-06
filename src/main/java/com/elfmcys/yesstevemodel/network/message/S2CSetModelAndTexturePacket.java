@@ -74,5 +74,9 @@ public class S2CSetModelAndTexturePacket implements CustomPacketPayload, IPayloa
             cap.setForceDisabled(other.disabled);
             S2CSyncPlayerStatePacket.handleCapability(entity, other.entityModelSync);
         }
+        // 若是本地玩家自己：把这个模型插队解析，避免排在 900 多个模型队列末尾
+        if (entity == net.minecraft.client.Minecraft.getInstance().player) {
+            com.elfmcys.yesstevemodel.client.ClientModelManager.prioritizeLocalModel(other.modelId);
+        }
     }
 }

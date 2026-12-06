@@ -6,6 +6,7 @@ import com.elfmcys.yesstevemodel.config.ServerConfig;
 import com.elfmcys.yesstevemodel.model.ServerModelManager;
 import com.elfmcys.yesstevemodel.network.NetworkHandler;
 import com.elfmcys.yesstevemodel.network.message.*;
+import net.minecraft.nbt.CompoundTag;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EntityType;
@@ -27,6 +28,9 @@ import java.util.function.Consumer;
 
 @EventBusSubscriber
 public final class CapabilityEvent {
+
+    /** 玩家存档里保存模型选择的 NBT 键（模型 id / 贴图 / mandatory / molang 变量）。 */
+    private static final String PERSIST_KEY = "yes_steve_model:model_info";
 
     @SubscribeEvent
     public static void registerCapabilities(RegisterCapabilitiesEvent event) {
@@ -114,6 +118,22 @@ public final class CapabilityEvent {
         if (entity instanceof ServerPlayer player) {
             ModelInfoCapability modelInfoCap = getModelInfoCap(player);
             if (modelInfoCap != null) {
+                // 从玩家存档恢复上次选择的模型与贴图。
+                // capability 是纯内存对象：provider 上的 serializeNBT(Entity)/deserializeNBT(Entity,..)
+                // 带 Entity 参数，NeoForge 的持久化机制不会调用它们，因此原先每次重进世界都会退回默认模型。
+                CompoundTag savedModel = player.getPersistentData().getCompound(PERSIST_KEY);
+                if (!savedModel.isEmpty()) {
+                    String savedId = savedModel.getString("model_id");
+                    // 只恢复“模型列表里确实存在”的 id，避免存档残留或模型包被删后变成无效模型
+                    if (!savedId.isEmpty() && ServerModelManager.getServerModelInfo().containsKey(savedId)) {
+                        try {
+                            modelInfoCap.deserializeNBT(savedModel);
+                        } catch (Throwable t) {
+                            YesSteveModel.LOGGER.warn("[YSM] Failed to restore saved model for {}",
+                                    player.getGameProfile().getName(), t);
+                        }
+                    }
+                }
                 if (!NetworkHandler.isPlayerConnected(player) && !modelInfoCap.isMandatory()) {
                     modelInfoCap.markDirty();
                 } else {
@@ -162,6 +182,12 @@ public final class CapabilityEvent {
                 continue;
             }
             if (cap.isDirty()) {
+                // 模型/贴图发生变化时写入玩家存档，供下次进入世界恢复
+                try {
+                    serverPlayer.getPersistentData().put(PERSIST_KEY, cap.serializeNBT());
+                } catch (Throwable t) {
+                    YesSteveModel.LOGGER.warn("[YSM] Failed to persist model selection", t);
+                }
                 cap.getAnimSync().updateAndSync(serverPlayer, false, lowBandwidth);
                 cap.createSyncMessage(serverPlayer, true).ifPresent(message -> {
                     cap.clearDirty();

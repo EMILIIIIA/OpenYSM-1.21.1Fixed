@@ -69,6 +69,8 @@ public class C2SRequestSwitchModelPacket implements CustomPacketPayload, IPayloa
                 } else {
                     cap.setModelAndTexture(message.modelId, message.textureId);
                 }
+                // 立即写入玩家存档，避免只在 tick 里兜底时因掉线/崩溃丢失选择
+                ModelInfoCapabilityProvider.saveToPlayer(sender, cap);
                 cap.stopAnimation(sender);
             }
         }

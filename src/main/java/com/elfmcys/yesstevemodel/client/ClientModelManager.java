@@ -218,6 +218,24 @@ public class ClientModelManager {
             }
     );
 
+    /** 已经安排解析（含正在解析/已解析）的模型 id，避免优先线程和队列重复解析同一模型。 */
+    private static final java.util.Set<String> parseClaimed = java.util.concurrent.ConcurrentHashMap.newKeySet();
+
+    /**
+     * 优先解析线程：进世界时把自己正在使用的模型插队解析，不必排在 900 多个模型队列末尾。
+     * 与主解析线程并行工作，两者都会走 parseAndLoadModel → processModelData 的同一套流程。
+     */
+    private static final ThreadPoolExecutor priorityParseExecutor = new ThreadPoolExecutor(1, 2, 10L, TimeUnit.SECONDS, new LinkedBlockingQueue<>(),
+            r -> {
+                Thread t = new Thread(r, "YSM-Model-Parse-Priority");
+                t.setDaemon(true);
+                return t;
+            }
+    );
+
+    /** 本地玩家当前使用的模型 id（由自身模型同步包写入）。 */
+    private static volatile String localPlayerModelId;
+
     private static void handlePacket03(YSMByteBuf buf) throws Exception {
         buf.skipGarbageHeader();
         int type = buf.readVarInt(); // expect 3
@@ -275,6 +293,7 @@ public class ClientModelManager {
                     // 命中缓存
                     modelPhraseExecutor.submit(() -> {
                         if (clientKey == null) return;
+                        if (!parseClaimed.add(modelId)) return; // 已由优先线程解析
                         try {
                             byte[] fileBytes = Files.readAllBytes(cachedFile.toPath());
                             byte[] decompressed = YsmCrypt.read(fileBytes, clientKey);
@@ -443,6 +462,7 @@ public class ClientModelManager {
                     YesSteveModel.LOGGER.info("[YSM] Downloaded & Cached: " + outFile.getAbsolutePath());
                     byte[] decompressed = YsmCrypt.read(cachedFileData, clientKey);
 
+                    parseClaimed.add(ctx.modelId); // 记录已解析，避免优先线程重复处理
                     parseAndLoadModel(decompressed, ctx.modelId, ctx.isAuth);
                 } catch (Exception e) {
                     YesSteveModel.LOGGER.error("[YSM] Failed to save/parse downloaded model: " + ctx.modelId, e);
@@ -508,6 +528,8 @@ public class ClientModelManager {
         clientKey = null;
 
         modelPhraseExecutor.getQueue().clear();
+        parseClaimed.clear();
+        priorityParseExecutor.getQueue().clear();
 
         currentCacheFolderName = null;
         pendingModelsCount.set(0);
@@ -747,8 +769,64 @@ public class ClientModelManager {
         });
     }
 
-    private static void onModelDataReceived(@Nullable ClientModelInfo parsedBundle, String modelId, boolean isPrimary, boolean isAuth) throws Exception {
-        if (isPrimary) {
+    /**
+     * 优先解析“本地玩家正在使用的模型”。
+     * 进世界时约 900 个模型按服务端下发顺序排队解析（单线程，约 14 秒），
+     * 自己用的那个常常排在很后面；这里把它插队到独立线程立刻解析，其余模型照常排队。
+     */
+    public static void prioritizeLocalModel(String modelId) {
+        if (modelId == null || modelId.isEmpty()) {
+            return;
+        }
+        localPlayerModelId = modelId;
+        Map<String, ModelAssembly> loaded = modelAssemblyMap;
+        if (loaded != null && loaded.containsKey(modelId)) {
+            return; // 已经在内存里了
+        }
+        ServerModelContext target = null;
+        for (ServerModelContext candidate : serverModels.values()) {
+            if (modelId.equals(candidate.modelId)) {
+                target = candidate;
+                break;
+            }
+        }
+        if (target == null) {
+            return; // 服务端还没下发这个模型的元数据
+        }
+        if (clientKey == null) {
+            return;
+        }
+        String folder = currentCacheFolderName != null ? currentCacheFolderName : "default_cache";
+        File cacheDir = ServerModelManager.CACHE_CLIENT.resolve(folder).toFile();
+        File cachedFile = new File(cacheDir, YSMClientCache.generateCacheFileName(target.hash1, target.hash2, clientKey));
+        if (!YSMClientCache.verifyFileContent(cachedFile, target.hash1, target.hash2)) {
+            return; // 本地没有有效缓存，等正常下载流程
+        }
+        if (!parseClaimed.add(modelId)) {
+            return; // 已经安排过了
+        }
+        final ServerModelContext ctx = target;
+        final File file = cachedFile;
+        priorityParseExecutor.submit(() -> {
+            if (clientKey == null) {
+                return;
+            }
+            try {
+                YesSteveModel.LOGGER.info("[YSM] Priority loading local model: " + modelId);
+                byte[] fileBytes = Files.readAllBytes(file.toPath());
+                byte[] decompressed = YsmCrypt.read(fileBytes, clientKey);
+                parseAndLoadModel(decompressed, modelId, ctx.isAuth);
+            } catch (Exception e) {
+                YesSteveModel.LOGGER.error("[YSM] Failed to priority-load model: " + modelId, e);
+            }
+        });
+    }
+
+    public static String getLocalPlayerModelId() {
+        return localPlayerModelId;
+    }
+
+    private static void onModelDataReceived(@Nullable ClientModelInfo parsedBundle, String modelId, boolean isPrimary, boolean isAuth) throws Exception {        if (isPrimary) {
             pendingModelCallback = () -> {
                 processModelData(parsedBundle, modelId, true, false);
             };

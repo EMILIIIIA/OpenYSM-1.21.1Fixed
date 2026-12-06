@@ -4,6 +4,48 @@
 
 ---
 
+## 玩家：选择的模型在完全退出游戏后被重置为默认
+
+**现象**　选好的模型（含贴图、换装状态），只要完全退出游戏再启动、重进存档，就变回服务端 cfg 里的默认模型。
+只退出到标题再进同一个世界时又是好的（同一进程内 capability 缓存还在），所以容易误判成“加载慢”。
+
+**根因**　`ModelInfoCapability` 是纯内存对象（按 UUID 存在 `ModelInfoCapabilityProvider` 的
+`ConcurrentHashMap` 里）。provider 上虽然有 `serializeNBT(Entity)` / `deserializeNBT(Entity, CompoundTag)`，
+但这两个方法**带 Entity 参数**，NeoForge 的持久化机制只认 `INBTSerializable`（无参 `serializeNBT()`），
+因此从来不会被调用 —— 玩家数据里根本没有存过模型选择。
+
+**改动**　用玩家持久化 NBT 存：
+
+- 键：`yes_steve_model:model_info`（模型 id / 贴图 / `mandatory` / `disabled` / molang 变量表）
+- 写入：`C2SRequestSwitchModelPacket` 切换成功后立即写；`/ysm model set` 命令同样写；
+  `CapabilityEvent.onServerTick` 在 capability `dirty` 时兜底再写一次
+- 恢复：`CapabilityEvent.onEntityJoinLevel` 先恢复再发同步包，且**校验模型确实存在于服务端模型列表**
+  （存档残留、模型包被删时不会变成无效模型）
+
+molang 变量一起保存，所以换装（`v.roaming.*`）、表情等状态也能跨重启保留。
+
+---
+
+## 加载：本地玩家的模型优先解析
+
+**现象**　进世界后要等十几秒才看到自己的模型，期间显示默认模型；实测 926 个模型解析耗时 14.0 秒。
+
+**根因**　`ClientModelManager.modelPhraseExecutor` 是**单线程**，进世界时按服务端下发顺序把
+900 多个模型逐个解析，玩家自己用的那个常常排在很后面；缓存只避免下载，解析仍是每次全新进行。
+
+**改动**　新增独立的优先解析线程（`YSM-Model-Parse-Priority`）：
+
+- 自身模型同步包到达时（`S2CSetModelAndTexturePacket.applyOnClient`，判断 `entity == 本地玩家`）
+  调用 `ClientModelManager.prioritizeLocalModel(modelId)`
+- 该方法校验本地缓存有效后，把该模型交给优先线程立刻解析，走与普通模型相同的
+  `parseAndLoadModel → processModelData` 流程
+- 新增 `parseClaimed` 集合（ConcurrentHashMap key set）保证同一模型不会被主队列和优先线程重复解析；
+  重新握手时与队列一起清空
+
+**结果**　自己的模型通常 1 秒内出现，其余模型继续后台排队解析。
+
+---
+
 ## 动画：换装开关、滑翔姿态、表情三者的应用顺序
 
 **现象**　三种互相牵连的症状，最初只在个别模型上出现：
