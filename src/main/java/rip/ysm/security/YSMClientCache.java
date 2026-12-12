@@ -7,7 +7,6 @@ import java.io.File;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.file.Files;
-import java.util.Arrays;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.UUID;
@@ -50,9 +49,8 @@ public class YSMClientCache {
 
             long realHash = ByteBuffer.wrap(fileData, payloadLen, 8).order(ByteOrder.LITTLE_ENDIAN).getLong();
 
-            byte[] payload = Arrays.copyOfRange(fileData, 0, payloadLen);
             CityHash ch = new CityHash();
-            long calculatedHash = ch.hash64WithSeed(payload, YsmCrypt.SEED_CACHE_VERIFICATION);
+            long calculatedHash = ch.hash64WithSeed(fileData, 0, payloadLen, YsmCrypt.SEED_CACHE_VERIFICATION);
 
             long verif = calculatedHash ^ hash1 ^ hash2;
             return verif == realHash;

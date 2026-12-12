@@ -1,22 +1,20 @@
 package com.elfmcys.yesstevemodel.audio;
 
-import com.elfmcys.yesstevemodel.ResourceCleanupHelper;
 import com.elfmcys.yesstevemodel.client.model.ModelAssembly;
 import com.mojang.blaze3d.systems.RenderSystem;
 import it.unimi.dsi.fastutil.ints.IntArrayList;
-import net.minecraft.client.Minecraft;
 
 import javax.sound.sampled.AudioFormat;
 import javax.sound.sampled.UnsupportedAudioFileException;
 import java.io.IOException;
 import java.lang.ref.WeakReference;
 import java.nio.ByteBuffer;
-import java.util.IdentityHashMap;
+import java.util.WeakHashMap;
 import java.util.concurrent.ConcurrentHashMap;
 
 public class AudioStreamCache {
 
-    private static final IdentityHashMap<ModelAssembly, WeakReference<CachedAudioStreamProvider>> providerCache = new IdentityHashMap<>();
+    private static final WeakHashMap<ModelAssembly, WeakReference<CachedAudioStreamProvider>> providerCache = new WeakHashMap<>();
 
     private static final Object LOCK = new Object();
 
@@ -28,11 +26,6 @@ public class AudioStreamCache {
             return existingProvider;
         }
         CachedAudioStreamProvider newProvider = new CachedAudioStreamProvider();
-        ResourceCleanupHelper.registerCleanup(newProvider, renderContext, it -> {
-            Minecraft.getInstance().execute(() -> {
-                providerCache.remove(it);
-            });
-        });
         providerCache.put(renderContext, new WeakReference<>(newProvider));
         return newProvider;
     }

@@ -26,6 +26,7 @@ public class ClientTickEvent {
         tickCount++;
         UploadManager.processPendingUploads();
         ClientModelManager.flushPendingModels();
+        ClientModelManager.tickModelCache();
         ObjectPool.cleanup();
         refreshRate = Minecraft.getInstance().getWindow().getRefreshRate();
         LocalPlayer localPlayer = Minecraft.getInstance().player;

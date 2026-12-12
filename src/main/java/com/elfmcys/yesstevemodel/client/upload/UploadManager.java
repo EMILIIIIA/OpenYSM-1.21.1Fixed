@@ -6,7 +6,6 @@ import com.elfmcys.yesstevemodel.client.texture.ITextureMap;
 import com.google.common.collect.Queues;
 import com.mojang.blaze3d.systems.RenderSystem;
 import it.unimi.dsi.fastutil.Pair;
-import it.unimi.dsi.fastutil.objects.ReferenceIntMutablePair;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.texture.AbstractTexture;
 import net.minecraft.client.renderer.texture.TextureManager;
@@ -15,7 +14,6 @@ import org.apache.commons.lang3.time.StopWatch;
 
 import java.lang.ref.WeakReference;
 import java.util.*;
-import java.util.concurrent.ConcurrentHashMap;
 
 public class UploadManager {
 
@@ -27,9 +25,7 @@ public class UploadManager {
 
     private static final Queue<Pair<TextureLocatable, AbstractTexture>> pendingUploads = Queues.newArrayDeque();
 
-    private static final ConcurrentHashMap<AbstractTexture, ReferenceIntMutablePair<ResourceLocation>> expiredTextures = new ConcurrentHashMap<>();
-
-    private static final Queue<ResourceLocation> pendingReleases = Queues.newArrayDeque();
+    private static final IdentityHashMap<AbstractTexture, TextureRegistration> registeredTextures = new IdentityHashMap<>();
 
     public static IResourceLocatable getOrCreateLocatable(AbstractTexture texture, boolean register) {
         return getOrCreateLocatableWithSize(texture, register, 200);
@@ -48,12 +44,13 @@ public class UploadManager {
             }
             textureCache.remove(texture);
         }
-        ReferenceIntMutablePair<ResourceLocation> removed = expiredTextures.remove(texture);
-        TextureLocatable locatable;
-        if (removed != null) {
-            locatable = new TextureLocatable(removed.first(), sizeHint);
-        } else {
-            locatable = new TextureLocatable(sizeHint);
+        TextureRegistration registration = registeredTextures.get(texture);
+        TextureLocatable locatable = registration == null
+                ? new TextureLocatable(sizeHint)
+                : new TextureLocatable(registration.location, sizeHint);
+        if (registration != null) {
+            // Keep the uploaded texture and transfer cleanup ownership to the new handle.
+            trackRegistration(texture, locatable);
         }
         if (texture instanceof ITextureMap) {
             for (AbstractTexture suffixTexture : ((ITextureMap) texture).getSuffixTextures().values()) {
@@ -66,59 +63,72 @@ public class UploadManager {
         textureCache.put(texture, new WeakReference<>(locatable));
         if (register) {
             registerTexture(texture, locatable);
-        } else {
+        } else if (!locatable.registered) {
             pendingUploads.add(Pair.of(locatable, texture));
         }
         return locatable;
     }
 
-    public static void removeTexture(AbstractTexture abstractTexture) {
+    public static void disposeTexture(AbstractTexture texture) {
         RenderSystem.assertOnRenderThread();
-        textureCache.remove(abstractTexture);
+        textureCache.remove(texture);
+        pendingUploads.removeIf(entry -> entry.right() == texture);
+        TextureRegistration registration = registeredTextures.remove(texture);
+        if (registration != null) {
+            Minecraft.getInstance().getTextureManager().release(registration.location);
+        }
     }
 
     public static void processPendingUploads() {
         RenderSystem.assertOnRenderThread();
-        if (!expiredTextures.isEmpty()) {
-            Iterator<Map.Entry<AbstractTexture, ReferenceIntMutablePair<ResourceLocation>>> it = expiredTextures.entrySet().iterator();
-            while (it.hasNext()) {
-                Map.Entry<AbstractTexture, ReferenceIntMutablePair<ResourceLocation>> next = it.next();
-                int iSecondInt = next.getValue().secondInt();
-                if (iSecondInt <= 0) {
-                    pendingReleases.add(next.getValue().first());
-                    it.remove();
-                } else {
-                    next.getValue().second(iSecondInt - 1);
-                }
+        StopWatch budget = StopWatch.createStarted();
+        TextureManager textureManager = Minecraft.getInstance().getTextureManager();
+        Iterator<Map.Entry<AbstractTexture, TextureRegistration>> iterator = registeredTextures.entrySet().iterator();
+        while (iterator.hasNext()) {
+            Map.Entry<AbstractTexture, TextureRegistration> entry = iterator.next();
+            TextureRegistration registration = entry.getValue();
+            if (registration.unreferenced && registration.ticksRemaining-- <= 0
+                    && budget.getTime() < UPLOAD_TIME_LIMIT_MS) {
+                textureManager.release(registration.location);
+                textureCache.remove(entry.getKey());
+                iterator.remove();
             }
         }
-        StopWatch stopWatchCreateStarted = StopWatch.createStarted();
-        do {
-            Pair<TextureLocatable, AbstractTexture> pairPoll = pendingUploads.poll();
-            if (pairPoll != null) {
-                registerTexture(pairPoll.right(), pairPoll.left());
-            } else {
-                TextureManager textureManager = Minecraft.getInstance().getTextureManager();
-                do {
-                    ResourceLocation resourceLocationPoll = pendingReleases.poll();
-                    if (resourceLocationPoll != null) {
-                        textureManager.release(resourceLocationPoll);
-                    } else {
-                        return;
-                    }
-                } while (stopWatchCreateStarted.getTime() < UPLOAD_TIME_LIMIT_MS);
+        while (budget.getTime() < UPLOAD_TIME_LIMIT_MS) {
+            Pair<TextureLocatable, AbstractTexture> pending = pendingUploads.poll();
+            if (pending == null) {
                 return;
             }
-        } while (stopWatchCreateStarted.getTime() < UPLOAD_TIME_LIMIT_MS);
+            registerTexture(pending.right(), pending.left());
+        }
     }
 
     private static void registerTexture(AbstractTexture texture, TextureLocatable locatable) {
         if (!locatable.registered) {
             Minecraft.getInstance().getTextureManager().register(locatable.resourceLocation, texture);
-            ResourceCleanupHelper.registerBiCleanup(locatable, locatable.resourceLocation, locatable.resolution, (resourceLocation, num) -> {
-                expiredTextures.put(texture, ReferenceIntMutablePair.of(resourceLocation, num));
-            });
-            locatable.markRegistered();
+            trackRegistration(texture, locatable);
+        }
+    }
+
+    private static void trackRegistration(AbstractTexture texture, TextureLocatable locatable) {
+        TextureRegistration registration = new TextureRegistration(locatable.resourceLocation, locatable.resolution);
+        registeredTextures.put(texture, registration);
+        ResourceCleanupHelper.registerCleanup(locatable, registration, TextureRegistration::markUnreferenced);
+        locatable.markRegistered();
+    }
+
+    private static final class TextureRegistration {
+        private final ResourceLocation location;
+        private int ticksRemaining;
+        private volatile boolean unreferenced;
+
+        private TextureRegistration(ResourceLocation location, int ticksRemaining) {
+            this.location = location;
+            this.ticksRemaining = ticksRemaining;
+        }
+
+        private void markUnreferenced() {
+            unreferenced = true;
         }
     }
 

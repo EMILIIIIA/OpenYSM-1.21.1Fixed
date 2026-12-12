@@ -98,8 +98,8 @@ public class ModelCommand {
                 ModelInfoCapability cap = player.getCapability(ModelInfoCapabilityProvider.MODEL_INFO_CAP);
                 if (cap != null) {
                     cap.setModelAndTexture(modelName, finalTextureName);
-                ModelInfoCapabilityProvider.saveToPlayer(player, cap);
                     cap.setMandatory(true);
+                    ModelInfoCapabilityProvider.saveToPlayer(player, cap);
                     context.getSource().sendSuccess(() -> Component.translatable("message.yes_steve_model.model.set.success", modelName, player.getScoreboardName()), true);
                 }
             });
@@ -112,8 +112,8 @@ public class ModelCommand {
                 if (authCap != null) {
                     if (!ServerModelManager.getAuthModels().contains(modelName) || authCap.containsModel(modelName)) {
                         cap.setModelAndTexture(modelName, finalTextureName);
-                ModelInfoCapabilityProvider.saveToPlayer(player, cap);
                         cap.setMandatory(true);
+                        ModelInfoCapabilityProvider.saveToPlayer(player, cap);
                         context.getSource().sendSuccess(() -> Component.translatable("message.yes_steve_model.model.set.success", modelName, player.getScoreboardName()), true);
                         return;
                     }

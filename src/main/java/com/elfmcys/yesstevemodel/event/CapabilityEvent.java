@@ -164,6 +164,16 @@ public final class CapabilityEvent {
     }
 
     @SubscribeEvent
+    public static void onPlayerLoggedOut(PlayerEvent.PlayerLoggedOutEvent event) {
+        if (event.getEntity() instanceof ServerPlayer player) {
+            ModelInfoCapability cap = getModelInfoCap(player);
+            if (cap != null && cap.isPersistenceDirty()) {
+                ModelInfoCapabilityProvider.saveToPlayer(player, cap);
+            }
+        }
+    }
+
+    @SubscribeEvent
     public static void onServerTick(ServerTickEvent.Post event) {
         if (!YesSteveModel.isAvailable()) {
             return;
@@ -175,6 +185,9 @@ public final class CapabilityEvent {
             if (cap == null) {
                 continue;
             }
+            if (cap.isPersistenceDirty()) {
+                ModelInfoCapabilityProvider.saveToPlayer(serverPlayer, cap);
+            }
             if (!NetworkHandler.isPlayerConnected(serverPlayer) && !cap.isMandatory()) {
                 if (serverPlayer.tickCount <= 2 || serverPlayer.tickCount == 200 || serverPlayer.tickCount == 600 || serverPlayer.tickCount == 1800) {
                     NetworkHandler.sendToClientPlayer(new S2CVersionCheckPacket(), serverPlayer);
@@ -182,12 +195,6 @@ public final class CapabilityEvent {
                 continue;
             }
             if (cap.isDirty()) {
-                // 模型/贴图发生变化时写入玩家存档，供下次进入世界恢复
-                try {
-                    serverPlayer.getPersistentData().put(PERSIST_KEY, cap.serializeNBT());
-                } catch (Throwable t) {
-                    YesSteveModel.LOGGER.warn("[YSM] Failed to persist model selection", t);
-                }
                 cap.getAnimSync().updateAndSync(serverPlayer, false, lowBandwidth);
                 cap.createSyncMessage(serverPlayer, true).ifPresent(message -> {
                     cap.clearDirty();

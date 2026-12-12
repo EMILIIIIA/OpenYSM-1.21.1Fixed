@@ -5,6 +5,7 @@ import com.elfmcys.yesstevemodel.capability.PlayerCapabilityProvider;
 import com.elfmcys.yesstevemodel.client.gui.button.FlatColorButton;
 import com.elfmcys.yesstevemodel.client.gui.button.IconButton;
 import com.elfmcys.yesstevemodel.client.gui.button.TextureButton;
+import com.elfmcys.yesstevemodel.client.ClientModelManager;
 import com.elfmcys.yesstevemodel.client.entity.PlayerPreviewEntity;
 import com.elfmcys.yesstevemodel.client.model.ModelAssembly;
 import com.elfmcys.yesstevemodel.client.renderer.ModelPreviewRenderer;
@@ -207,6 +208,18 @@ public class PlayerTextureScreen extends Screen {
             previewEntity.initModelWithTexture(this.modelId, this.textureMap.getKeyAt(texIndex));
             addRenderableWidget(createTextureButton(texButtonX, texButtonY, previewEntity, texIndex));
         }
+    }
+
+    @Override
+    public void tick() {
+        ClientModelManager.requestModel(this.modelId);
+    }
+
+    @Override
+    public void removed() {
+        this.modelHolder.resetModel();
+        for (PlayerPreviewEntity holder : texturePreviewHolders) holder.resetModel();
+        super.removed();
     }
 
     public void render(GuiGraphics guiGraphics, int mouseX, int mouseY, float partialTick) {

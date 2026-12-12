@@ -28,7 +28,9 @@ import net.minecraft.ChatFormatting;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphics;
+import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.components.Checkbox;
+import net.minecraft.client.gui.components.Tooltip;
 import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.gui.components.Renderable;
 import net.minecraft.client.gui.screens.Screen;
@@ -58,7 +60,13 @@ public class PlayerModelScreen extends Screen implements IGuiWidget {
 
     private final Map<String, ModelPackData> modelPackMap;
 
-    private Map<String, ModelAssembly> filteredModels;
+    private Set<String> filteredModels;
+
+    private final Set<String> visiblePreviewIds = new LinkedHashSet<>();
+
+    private final Set<String> readyPreviewIds = new HashSet<>();
+
+    private boolean catalogChanged;
 
     private Map<String, ModelPackData> filteredPacks;
 
@@ -91,7 +99,7 @@ public class PlayerModelScreen extends Screen implements IGuiWidget {
     public PlayerModelScreen() {
         super(Component.literal("YSM Player Model GUI"));
         this.hiddenModels = Sets.newHashSet();
-        this.filteredModels = Maps.newHashMap();
+        this.filteredModels = new HashSet<>();
         this.filteredPacks = Maps.newHashMap();
         this.category = Category.ALL;
         if (NetworkHandler.isClientConnected()) {
@@ -113,21 +121,14 @@ public class PlayerModelScreen extends Screen implements IGuiWidget {
         return new ModelInfoScreen(other, modelAssembly);
     }
 
-    private Map<String, ModelAssembly> buildFilteredModelMap() {
-        HashMap mapNewHashMap = Maps.newHashMap();
-        if (StringUtils.isBlank(currentPath)) {
-            mapNewHashMap.putAll(ClientModelManager.getModelAssemblyMap());
+    private Set<String> buildFilteredModelIds() {
+        Set<String> modelIds = new HashSet<>();
+        for (String modelId : ClientModelManager.getAvailableModelIds()) {
+            if (modelId.startsWith(currentPath)) modelIds.add(modelId);
+            String directory = FileTypeUtil.splitFileNameAndParentDir(modelId).right();
+            if (StringUtils.isNotBlank(directory)) ensurePackHierarchy(directory, this.modelPackMap);
         }
-        ClientModelManager.getModelAssemblyMap().forEach((str, modelAssembly) -> {
-            if (str.startsWith(currentPath)) {
-                mapNewHashMap.put(str, modelAssembly);
-            }
-            String str2 = FileTypeUtil.splitFileNameAndParentDir(str).right();
-            if (StringUtils.isNotBlank(str2)) {
-                ensurePackHierarchy(str2, this.modelPackMap);
-            }
-        });
-        return mapNewHashMap;
+        return modelIds;
     }
 
     private static void ensurePackHierarchy(String str, Map<String, ModelPackData> map) {
@@ -160,33 +161,29 @@ public class PlayerModelScreen extends Screen implements IGuiWidget {
 
     private void refreshModelList() {
         String lowerCase;
-        this.filteredModels = Maps.newHashMap();
+        this.filteredModels = new HashSet<>();
         this.filteredPacks = Maps.newHashMap();
         if (this.minecraft == null || this.minecraft.player == null) {
             return;
         }
         LocalPlayer localPlayer = this.minecraft.player;
         if (this.category == Category.ALL) {
-            this.filteredModels = buildFilteredModelMap();
+            this.filteredModels = buildFilteredModelIds();
             this.filteredPacks = buildFilteredPackMap();
         }
         if (this.category == Category.AUTH) {
             AuthModelsCapability cap = localPlayer.getCapability(AuthModelsCapabilityProvider.AUTH_MODELS_CAP);
             if (cap != null) {
-                for (Map.Entry<String, ModelAssembly> entry : ClientModelManager.getModelAssemblyMap().entrySet()) {
-                    if (cap.containsModel(entry.getKey()) || !entry.getValue().getTextureRegistry().isAuthModel()) {
-                        this.filteredModels.put(entry.getKey(), entry.getValue());
-                    }
+                for (String id : ClientModelManager.getAvailableModelIds()) {
+                    if (cap.containsModel(id) || !ClientModelManager.requiresAuthorization(id)) this.filteredModels.add(id);
                 }
             }
         }
         if (this.category == Category.STAR) {
             StarModelsCapability cap2 = localPlayer.getCapability(StarModelsCapabilityProvider.STAR_MODELS_CAP);
             if (cap2 != null) {
-                for (Map.Entry<String, ModelAssembly> entry : ClientModelManager.getModelAssemblyMap().entrySet()) {
-                    if (cap2.containsModel(entry.getKey())) {
-                        this.filteredModels.put(entry.getKey(), entry.getValue());
-                    }
+                for (String id : ClientModelManager.getAvailableModelIds()) {
+                    if (cap2.containsModel(id)) this.filteredModels.add(id);
                 }
             }
         }
@@ -196,8 +193,8 @@ public class PlayerModelScreen extends Screen implements IGuiWidget {
             lowerCase = StringPool.EMPTY;
         }
         if (StringUtils.isBlank(lowerCase)) {
-            this.filteredModels.entrySet().removeIf(entry -> {
-                Pair<String, String> pair = FileTypeUtil.splitFileNameAndParentDir(entry.getKey());
+            this.filteredModels.removeIf(id -> {
+                Pair<String, String> pair = FileTypeUtil.splitFileNameAndParentDir(id);
                 return this.hiddenModels.contains(pair.left()) || !pair.right().equals(currentPath);
             });
             this.filteredPacks.entrySet().removeIf(entry2 -> {
@@ -205,15 +202,14 @@ public class PlayerModelScreen extends Screen implements IGuiWidget {
             });
         } else {
             String str = lowerCase;
-            this.filteredModels.entrySet().removeIf(entry3 -> {
-                return shouldFilterModel(FileTypeUtil.splitFileNameAndParentDir(entry3.getKey()).left(), entry3.getValue(), str);
-            });
+            this.filteredModels.removeIf(id -> shouldFilterModel(FileTypeUtil.splitFileNameAndParentDir(id).left(),
+                    ClientModelManager.getModelContext(id).orElse(null), str));
             String str2 = lowerCase;
             this.filteredPacks.entrySet().removeIf(entry4 -> {
                 return shouldFilterPack(FileTypeUtil.splitFileNameAndParentDir(entry4.getKey()).left(), entry4.getValue(), str2);
             });
         }
-        this.sortedModelKeys = Lists.newArrayList(this.filteredModels.keySet());
+        this.sortedModelKeys = Lists.newArrayList(this.filteredModels);
         this.sortedModelKeys.sort((v0, v1) -> {
             return v0.compareTo(v1);
         });
@@ -267,6 +263,9 @@ public class PlayerModelScreen extends Screen implements IGuiWidget {
         if (str2.startsWith(TAG_SEARCH_PREFIX)) {
             return true;
         }
+        if (modelAssembly == null) {
+            return str2.startsWith(AUTHOR_SEARCH_PREFIX) || !str.toLowerCase(Locale.ENGLISH).contains(str2);
+        }
         if (str2.startsWith(AUTHOR_SEARCH_PREFIX)) {
             String strSubstring = str2.substring(AUTHOR_SEARCH_PREFIX.length());
             Metadata metadata2 = modelAssembly.getModelData().getExtraInfo();
@@ -314,6 +313,7 @@ public class PlayerModelScreen extends Screen implements IGuiWidget {
 
     public void init() {
         clearWidgets();
+        resetPreviews();
         refreshModelList();
         if (getCurrentPage() > this.maxPage) {
             resetCurrentPage();
@@ -430,14 +430,23 @@ public class PlayerModelScreen extends Screen implements IGuiWidget {
             int size = slotIndex - this.sortedPackKeys.size();
             if (0 <= size && size < this.sortedModelKeys.size()) {
                 String str2 = this.sortedModelKeys.get(size);
-                PlayerPreviewEntity previewEntity = previewHolders[i];
-                previewEntity.resetModel();
-                if (capability != null) {
-                    ModelAssembly modelAssembly2 = this.filteredModels.get(str2);
-                    boolean isAuthLocked = modelAssembly2.getTextureRegistry().isAuthModel() && !capability.getAuthModels().contains(str2);
-                    previewEntity.initModelWithTexture(str2, modelAssembly2.getAnimationBundle().getDefaultTextureName());
-                    previewEntity.getAnimationStateMachine().setCurrentAnimation(modelAssembly2.getModelData().getModelProperties().getPreviewAnimation());
-                    addRenderableWidget(createModelButton(slotX, slotY, isAuthLocked, previewEntity, modelAssembly2));
+                visiblePreviewIds.add(str2);
+                ClientModelManager.requestModel(str2);
+                ModelAssembly preview = ClientModelManager.getModelContext(str2).orElse(null);
+                if (preview == null) {
+                    String name = FileTypeUtil.getNameWithoutArchiveExtension(str2);
+                    addRenderableWidget(Button.builder(Component.literal(this.font.plainSubstrByWidth(name, 47)),
+                                    button -> ClientModelManager.requestModel(str2))
+                            .bounds(slotX, slotY, 52, 90)
+                            .tooltip(Tooltip.create(Component.literal(name)))
+                            .build());
+                } else if (capability != null) {
+                    readyPreviewIds.add(str2);
+                    PlayerPreviewEntity previewEntity = previewHolders[i];
+                    boolean isAuthLocked = preview.getTextureRegistry().isAuthModel() && !capability.getAuthModels().contains(str2);
+                    previewEntity.initModelWithTexture(str2, preview.getAnimationBundle().getDefaultTextureName());
+                    previewEntity.getAnimationStateMachine().setCurrentAnimation(preview.getModelData().getModelProperties().getPreviewAnimation());
+                    addRenderableWidget(createModelButton(slotX, slotY, isAuthLocked, previewEntity, preview));
                 }
             }
         }
@@ -575,6 +584,34 @@ public class PlayerModelScreen extends Screen implements IGuiWidget {
     }
 
     public void tick() {
+        if (catalogChanged) {
+            catalogChanged = false;
+            modelPackMap.clear();
+            modelPackMap.putAll(ClientModelManager.getModelPackMap());
+            init();
+            return;
+        }
+        boolean refresh = false;
+        boolean canPreview = this.minecraft != null && this.minecraft.player != null
+                && this.minecraft.player.getCapability(AuthModelsCapabilityProvider.AUTH_MODELS_CAP) != null;
+        for (String id : visiblePreviewIds) {
+            ClientModelManager.requestModel(id);
+            if ((canPreview && ClientModelManager.getModelContext(id).isPresent()) != readyPreviewIds.contains(id)) refresh = true;
+        }
+        if (refresh) init();
+    }
+
+    private void resetPreviews() {
+        visiblePreviewIds.clear();
+        readyPreviewIds.clear();
+        for (PlayerPreviewEntity preview : previewHolders) preview.resetModel();
+    }
+
+    @Override
+    public void removed() {
+        resetPreviews();
+        clearWidgets();
+        super.removed();
     }
 
     public boolean mouseClicked(double mouseX, double mouseY, int button) {
@@ -705,12 +742,12 @@ public class PlayerModelScreen extends Screen implements IGuiWidget {
 
     @Override
     public void onModelsLoaded(Map<String, ModelAssembly> map) {
-        init();
+        catalogChanged = true;
     }
 
     @Override
-    public void onModelsUpdated(Map<String, ModelAssembly> map) {
-        init();
+    public void onSyncBegin() {
+        catalogChanged = true;
     }
 
     private Optional<ModelPackData> getPackData(String str) {

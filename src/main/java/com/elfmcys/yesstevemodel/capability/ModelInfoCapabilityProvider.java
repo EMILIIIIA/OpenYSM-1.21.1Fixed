@@ -53,7 +53,9 @@ public final class ModelInfoCapabilityProvider implements ICapabilityProvider<En
         }
         try {
             entity.getPersistentData().put(PERSIST_KEY, cap.serializeNBT());
-        } catch (Throwable ignored) {
+            cap.markPersisted();
+        } catch (RuntimeException e) {
+            YesSteveModel.LOGGER.warn("[YSM] Failed to persist model selection and MoLang variables", e);
         }
     }
 

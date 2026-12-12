@@ -36,6 +36,8 @@ public class ModelInfoCapability {
 
     private boolean dirty;
 
+    private boolean persistenceDirty;
+
     private final Queue<Consumer<Object2FloatOpenHashMap<String>>> pendingCallbacks;
 
     public ModelInfoCapability() {
@@ -142,6 +144,9 @@ public class ModelInfoCapability {
             }
             return new Object2FloatOpenHashMap(feedbackData.stringValues());
         });
+        if (!feedbackData.stringValues().isEmpty()) {
+            this.persistenceDirty = true;
+        }
         this.animSync.syncMolangVars(serverPlayer, !this.dirty, feedbackData.entityId(), feedbackData.stringValues());
     }
 
@@ -164,6 +169,7 @@ public class ModelInfoCapability {
 
     public void markDirty() {
         this.dirty = true;
+        this.persistenceDirty = true;
     }
 
     public boolean isDirty() {
@@ -172,6 +178,14 @@ public class ModelInfoCapability {
 
     public void clearDirty() {
         this.dirty = false;
+    }
+
+    public boolean isPersistenceDirty() {
+        return this.persistenceDirty;
+    }
+
+    public void markPersisted() {
+        this.persistenceDirty = false;
     }
 
     public void setMandatory(boolean mandatory) {

@@ -22,6 +22,10 @@ public class GeneralConfig {
 
     public static ModConfigSpec.BooleanValue USE_COMPATIBILITY_RENDERER;
 
+    public static ModConfigSpec.IntValue MODEL_LOAD_DISTANCE;
+
+    public static ModConfigSpec.IntValue MODEL_IDLE_UNLOAD_SECONDS;
+
     public static ModConfigSpec.DoubleValue SOUND_VOLUME;
 
     public static ModConfigSpec.BooleanValue SHOW_MODEL_ID_FIRST;
@@ -71,6 +75,10 @@ public class GeneralConfig {
         DISABLE_SELF_MODEL = builder.define("DisableSelfModel", false);
         builder.comment("Prevents rendering of other player's model");
         DISABLE_OTHER_MODEL = builder.define("DisableOtherModel", false);
+        builder.comment("Distance in blocks at which remote entities can load their YSM models.");
+        MODEL_LOAD_DISTANCE = builder.defineInRange("ModelLoadDistance", 64, 1, 512);
+        builder.comment("Seconds to keep a model after its last use by an entity or preview.");
+        MODEL_IDLE_UNLOAD_SECONDS = builder.defineInRange("ModelIdleUnloadSeconds", 60, 5, 600);
         builder.comment("Prevents rendering of self player's hand");
         DISABLE_SELF_HANDS = builder.define("DisableSelfHands", false);
         builder.comment("Prevents rendering of projectile model");

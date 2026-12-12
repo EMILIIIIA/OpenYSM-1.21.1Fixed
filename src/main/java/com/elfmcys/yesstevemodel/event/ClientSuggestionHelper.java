@@ -26,7 +26,7 @@ public final class ClientSuggestionHelper {
     public static CompletableFuture<Suggestions> suggestModelIds(CommandSourceStack source, SuggestionsBuilder builder) {
         if (source instanceof SharedSuggestionProvider) {
             return SharedSuggestionProvider.suggest(
-                    ClientModelManager.getModelAssemblyMap().keySet().stream()
+                    ClientModelManager.getAvailableModelIds().stream()
                             .map(CommandRegistry::escapeIfRequired).toList(),
                     builder);
         }

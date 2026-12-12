@@ -1,7 +1,11 @@
 package com.elfmcys.yesstevemodel.client;
 
 import com.elfmcys.yesstevemodel.YesSteveModel;
+import com.elfmcys.yesstevemodel.capability.PlayerCapabilityProvider;
+import com.elfmcys.yesstevemodel.client.entity.GeoEntity;
+import com.elfmcys.yesstevemodel.client.entity.PlayerPreviewEntity;
 import com.elfmcys.yesstevemodel.client.gui.IGuiWidget;
+import com.elfmcys.yesstevemodel.config.GeneralConfig;
 import com.elfmcys.yesstevemodel.client.model.ModelAssembly;
 import com.elfmcys.yesstevemodel.client.model.ModelAssemblyFactory;
 import com.elfmcys.yesstevemodel.client.texture.OuterFileTexture;
@@ -37,7 +41,7 @@ import rip.ysm.security.YSMClientCache;
 import rip.ysm.security.YsmCrypt;
 
 import java.io.File;
-import java.io.FileOutputStream;
+import java.io.IOException;
 import java.net.URI;
 import java.net.URL;
 import java.nio.ByteBuffer;
@@ -56,7 +60,16 @@ public class ClientModelManager {
     private static String currentCacheFolderName;
     private final static AtomicInteger pendingModelsCount = new AtomicInteger(0);
 
-    private static final Map<UUID, ServerModelContext> serverModels = new ConcurrentHashMap<>();
+    private static final Map<UUID, CachedPayload> pendingDownloads = new HashMap<>();
+    private static volatile Map<String, CatalogModel> modelCatalog = Map.of();
+    private static Map<String, CatalogModel> localCatalog = Map.of();
+    private static ModelPackData[] localPacks = new ModelPackData[0];
+    private static final WeakHashMap<GeoEntity<?>, Boolean> modelUsers = new WeakHashMap<>();
+    private static final long REQUEST_MAX_AGE = TimeUnit.SECONDS.toNanos(5);
+    private static final long RETRY_DELAY = TimeUnit.SECONDS.toNanos(2);
+    private static final long FAILED_MODEL_DELAY = TimeUnit.SECONDS.toNanos(30);
+    private static final int MAX_PENDING_LOADS = 32;
+    private static long lastPruneAt = System.nanoTime();
 
     private static final java.security.SecureRandom SECURE_RANDOM = new java.security.SecureRandom();
     private static volatile ModelAssembly localModelContext;
@@ -75,27 +88,30 @@ public class ClientModelManager {
         WAITING, LOADING, IDLE, PREPARING, SYNCING
     }
 
-    public static class ServerModelContext {
-        public final UUID uuid;
-        public final long hash1;
-        public final long hash2;
-        public final String modelId;
-        public final boolean isAuth;
-        public final int isCustomSkinModel;
-        public final int version;
+    private static final class CachedPayload {
+        final Path path;
+        final byte[] key;
+        volatile boolean available;
+        byte[] incoming;
+        int bytesReceived;
 
-        public byte[] fileBuffer;
-        public int totalSize;
-        public int bytesReceived;
+        CachedPayload(Path path, byte[] key, boolean available) {
+            this.path = path;
+            this.key = key;
+            this.available = available;
+        }
+    }
 
-        public ServerModelContext(long hash1, long hash2, String modelId, boolean isAuth, int isCustomSkinModel, int version) {
-            this.uuid = new UUID(hash1, hash2);
-            this.hash1 = hash1;
-            this.hash2 = hash2;
-            this.modelId = modelId;
-            this.isAuth = isAuth;
-            this.isCustomSkinModel = isCustomSkinModel;
-            this.version = version;
+    private static final class CatalogModel {
+        final CachedPayload payload;
+        final boolean requiresAuthorization;
+        volatile long lastUsed;
+        long retryAt;
+        boolean loading;
+
+        CatalogModel(CachedPayload payload, boolean requiresAuthorization) {
+            this.payload = payload;
+            this.requiresAuthorization = requiresAuthorization;
         }
     }
 
@@ -158,7 +174,6 @@ public class ClientModelManager {
             if (syncStep == 1) {
                 YesSteveModel.LOGGER.info("[YSM] processServerData: step1, packetLen={}", packetBytes.length);
                 decrypted = YsmCrypt.decrypt(packetBytes, YsmCrypt.publicKey);
-                System.out.println(Arrays.toString(decrypted));
                 if (decrypted != null) handlePacket01(decrypted);
                 else YesSteveModel.LOGGER.warn("[YSM] processServerData: decrypt returned null at step1");
             } else if (syncStep == 2) {
@@ -208,32 +223,17 @@ public class ClientModelManager {
     private record ModelHash(long hash1, long hash2) {
     }
 
-    private static final List<ModelHash> cachedModelHashes = new ArrayList<>();
+    private static final ThreadPoolExecutor cacheWriteExecutor = new ThreadPoolExecutor(1, 1, 0L, TimeUnit.MILLISECONDS,
+            new LinkedBlockingQueue<>(), task -> daemonThread(task, "YSM-Cache-Writer"));
+    private static final ThreadPoolExecutor modelLoadExecutor = new ThreadPoolExecutor(1, 1, 0L, TimeUnit.MILLISECONDS,
+            new ArrayBlockingQueue<>(MAX_PENDING_LOADS), task -> daemonThread(task, "YSM-Model-On-Demand"));
 
-    private static final ThreadPoolExecutor modelPhraseExecutor = new ThreadPoolExecutor(1, 1, 0L, TimeUnit.MILLISECONDS, new LinkedBlockingQueue<>(),
-            r -> {
-                Thread t = new Thread(r, "YSM-Model-Parse-Thread");
-                t.setDaemon(true);
-                return t;
-            }
-    );
+    private static Thread daemonThread(Runnable task, String name) {
+        Thread thread = new Thread(task, name);
+        thread.setDaemon(true);
+        return thread;
+    }
 
-    /** 已经安排解析（含正在解析/已解析）的模型 id，避免优先线程和队列重复解析同一模型。 */
-    private static final java.util.Set<String> parseClaimed = java.util.concurrent.ConcurrentHashMap.newKeySet();
-
-    /**
-     * 优先解析线程：进世界时把自己正在使用的模型插队解析，不必排在 900 多个模型队列末尾。
-     * 与主解析线程并行工作，两者都会走 parseAndLoadModel → processModelData 的同一套流程。
-     */
-    private static final ThreadPoolExecutor priorityParseExecutor = new ThreadPoolExecutor(1, 2, 10L, TimeUnit.SECONDS, new LinkedBlockingQueue<>(),
-            r -> {
-                Thread t = new Thread(r, "YSM-Model-Parse-Priority");
-                t.setDaemon(true);
-                return t;
-            }
-    );
-
-    /** 本地玩家当前使用的模型 id（由自身模型同步包写入）。 */
     private static volatile String localPlayerModelId;
 
     private static void handlePacket03(YSMByteBuf buf) throws Exception {
@@ -253,60 +253,34 @@ public class ClientModelManager {
 
         Map<UUID, File> localCacheMap = YSMClientCache.buildCacheIndex(cacheDir, clientKey);
         List<ModelHash> modelsToRequest = new ArrayList<>();
+        Map<UUID, CachedPayload> distinctPayloads = new HashMap<>();
+        Map<String, CatalogModel> newCatalog = new LinkedHashMap<>();
+        pendingDownloads.clear();
 
-        int unkSize = buf.readVarInt();
-        onSyncProgress(unkSize);
-
-        Set<String> validServerModelIds = new HashSet<>();
-        List<String> previousModelIds = new ArrayList<>();
-        List<String> updatedModelIds = new ArrayList<>();
-        List<Boolean> isModelReadyList = new ArrayList<>();
-
-        for (int i = 0; i < unkSize; i++) {
+        int modelCount = buf.readVarInt();
+        for (int i = 0; i < modelCount; i++) {
             long hash1 = buf.readVarLong();
             long hash2 = buf.readVarLong();
-            ModelHash mHash = new ModelHash(hash1, hash2);
-            cachedModelHashes.add(mHash);
-
+            UUID uuid = new UUID(hash1, hash2);
             String modelId = buf.readString();
-            boolean isAuth = buf.readVarInt() == 1;// isAuth
-            int isCustomSkinModel = buf.readVarInt();// is misc/2_steve misc/1_alex
-//            System.out.println("Received model hash: " + mHash + ", id: " + modelId + ", unk1: " + isAuth + ", unk2: " + isCustomSkinModel);
-            int version = buf.readVarInt(); // 对于文件夹未加密的模型，为65535
+            boolean isAuth = buf.readVarInt() == 1;
+            buf.readVarInt(); // Custom skin flag
+            buf.readVarInt(); // Format version
 
-            ServerModelContext ctx = new ServerModelContext(hash1, hash2, modelId, isAuth, isCustomSkinModel, version);
-            serverModels.put(ctx.uuid, ctx);
-            validServerModelIds.add(modelId);
-
-            File cachedFile = localCacheMap.get(ctx.uuid);
-            boolean isFileValid = YSMClientCache.verifyFileContent(cachedFile, hash1, hash2);
-
-            boolean alreadyInMemory = modelAssemblyMap != null && modelAssemblyMap.containsKey(modelId);
-
-            if (isFileValid) {
-                YesSteveModel.LOGGER.info("[YSM] Cache HIT & Validated: " + ctx.uuid);
-                if (alreadyInMemory) {
-                    previousModelIds.add(modelId);
-                    updatedModelIds.add(modelId);
-                    isModelReadyList.add(isAuth);
-                } else {
-                    // 命中缓存
-                    modelPhraseExecutor.submit(() -> {
-                        if (clientKey == null) return;
-                        if (!parseClaimed.add(modelId)) return; // 已由优先线程解析
-                        try {
-                            byte[] fileBytes = Files.readAllBytes(cachedFile.toPath());
-                            byte[] decompressed = YsmCrypt.read(fileBytes, clientKey);
-                            parseAndLoadModel(decompressed, modelId, isAuth);
-                        } catch (Exception e) {
-                            YesSteveModel.LOGGER.error("[YSM] Failed to parse and load cached model: " + modelId, e);
-                        }
-                    });
+            CachedPayload payload = distinctPayloads.get(uuid);
+            if (payload == null) {
+                File cachedFile = localCacheMap.get(uuid);
+                boolean validCache = YSMClientCache.verifyFileContent(cachedFile, hash1, hash2);
+                Path file = validCache ? cachedFile.toPath()
+                        : cacheDir.toPath().resolve(YSMClientCache.generateCacheFileName(hash1, hash2, clientKey));
+                payload = new CachedPayload(file, clientKey, validCache);
+                distinctPayloads.put(uuid, payload);
+                if (!validCache) {
+                    pendingDownloads.put(uuid, payload);
+                    modelsToRequest.add(new ModelHash(hash1, hash2));
                 }
-            } else {
-                YesSteveModel.LOGGER.info("[YSM] Cache MISS or Invalid: " + ctx.uuid + " -> Requesting...");
-                modelsToRequest.add(mHash);
             }
+            newCatalog.put(modelId, new CatalogModel(payload, isAuth));
         }
 
         int unkSize2 = buf.readVarInt();
@@ -350,40 +324,19 @@ public class ClientModelManager {
             parsedPacks.add(new ModelPackData(folderPath, folderName, folderDesc, iconTexture, languageData));
         }
 
-        if (!parsedPacks.isEmpty()) {
-            onModelPacksReceived(parsedPacks.toArray(new ModelPackData[0]));
+        ModelPackData[] packs = parsedPacks.toArray(new ModelPackData[0]);
+        if (Minecraft.getInstance().isLocalServer()) {
+            localCatalog = copyCatalog(newCatalog);
+            localPacks = packs;
         }
-
-        List<String> modelsToRemove = new ArrayList<>();
-        if (modelAssemblyMap != null) {
-            for (String loadedId : modelAssemblyMap.keySet()) {
-                if ("default".equals(loadedId)) continue;
-
-                if (!validServerModelIds.contains(loadedId)) {
-                    modelsToRemove.add(loadedId);
-                } else if (modelsToRequest.stream().anyMatch(h -> serverModels.containsKey(new UUID(h.hash1, h.hash2)) && serverModels.get(new UUID(h.hash1, h.hash2)).modelId.equals(loadedId))) {
-                    modelsToRemove.add(loadedId);
-                }
-            }
-        }
-
-        if (!modelsToRemove.isEmpty() || !previousModelIds.isEmpty()) {
-            boolean[] readyArr = new boolean[isModelReadyList.size()];
-            for (int j = 0; j < isModelReadyList.size(); j++) {
-                readyArr[j] = isModelReadyList.get(j);
-            }
-
-            onModelContextsUpdated(
-                    modelsToRemove.isEmpty() ? null : modelsToRemove.toArray(new String[0]),
-                    previousModelIds.isEmpty() ? null : previousModelIds.toArray(new String[0]),
-                    updatedModelIds.isEmpty() ? null : updatedModelIds.toArray(new String[0]),
-                    readyArr
-            );
-            YesSteveModel.LOGGER.info("[YSM] Cleaned up {} outdated models and updated {} existing models during sync.", modelsToRemove.size(), previousModelIds.size());
-        }
-
+        installCatalog(newCatalog, packs);
         syncStep = 3;
         pendingModelsCount.set(modelsToRequest.size());
+        if (!modelsToRequest.isEmpty()) {
+            onSyncProgress(modelsToRequest.size());
+        }
+        YesSteveModel.LOGGER.info("[YSM] Registered {} models ({} cache misses); model decoding is on demand.",
+                modelCount, modelsToRequest.size());
 
         int garbageLen = 16 + SECURE_RANDOM.nextInt(48);
         byte[] garbage = new byte[garbageLen];
@@ -403,110 +356,93 @@ public class ClientModelManager {
             sendModelFile(ByteBuffer.wrap(result.data()));
         }
 
-        if (pendingModelsCount.get() == 0) {
-            modelPhraseExecutor.submit(() -> {
-                YesSteveModel.LOGGER.info("[YSM] All models loaded from local cache. Handshake complete!");
-                onSyncComplete();
-            });
+        if (modelsToRequest.isEmpty()) {
+            onSyncComplete();
         }
     }
 
     private static void handlePacket05(YSMByteBuf buf) throws Exception {
         buf.skipGarbageHeader();
-        int type = buf.readVarInt();
-        if (type != 5) return;
+        if (buf.readVarInt() != 5) return;
 
         long hash1 = buf.readVarLong();
         long hash2 = buf.readVarLong();
         UUID uuid = new UUID(hash1, hash2);
-
-        ServerModelContext ctx = serverModels.get(uuid);
-        if (ctx == null) {
-            YesSteveModel.LOGGER.warn("[YSM] Received unexpected file chunk for model: " + uuid);
+        CachedPayload payload = pendingDownloads.get(uuid);
+        if (payload == null) {
+            YesSteveModel.LOGGER.warn("[YSM] Received unexpected file chunk for model: {}", uuid);
             return;
         }
 
         int totalSize = buf.readVarInt();
         int chunkOffset = buf.readVarInt();
         int chunkLength = buf.readVarInt();
-
-        // 首次接收时初始化缓冲区
-        if (ctx.fileBuffer == null) {
-            ctx.fileBuffer = new byte[totalSize];
-            ctx.totalSize = totalSize;
-            ctx.bytesReceived = 0;
+        if (totalSize <= 0 || chunkLength < 0 || chunkOffset != payload.bytesReceived
+                || chunkOffset > totalSize || chunkLength > totalSize - chunkOffset
+                || (payload.incoming != null && payload.incoming.length != totalSize)) {
+            throw new IllegalArgumentException("Invalid model chunk for " + uuid);
         }
+        if (payload.incoming == null) {
+            payload.incoming = new byte[totalSize];
+        }
+        buf.getRawBuf().readBytes(payload.incoming, chunkOffset, chunkLength);
+        payload.bytesReceived += chunkLength;
+        if (payload.bytesReceived != totalSize) return;
 
-        buf.getRawBuf().readBytes(ctx.fileBuffer, chunkOffset, chunkLength);
-        ctx.bytesReceived += chunkLength;
-
-        if (ctx.bytesReceived >= totalSize) {
-            byte[] fileBuffer = ctx.fileBuffer;
-
-            modelPhraseExecutor.submit(() -> {
-                if (clientKey == null) return;
-                try {
-                    String folder = currentCacheFolderName != null ? currentCacheFolderName : "default_cache";
-                    File cacheDir = ServerModelManager.CACHE_CLIENT.resolve(folder).toFile();
-                    if (!cacheDir.exists()) cacheDir.mkdirs();
-
-                    byte[] cachedFileData = YsmCrypt.transcodeServerDataToClientCache(fileBuffer, serverKey, clientKey, hash1, hash2);
-
-                    String legitFileName = YSMClientCache.generateCacheFileName(hash1, hash2, clientKey);
-                    File outFile = new File(cacheDir, legitFileName);
-
-                    try (FileOutputStream fos = new FileOutputStream(outFile)) {
-                        fos.write(cachedFileData);
-                    }
-
-                    YesSteveModel.LOGGER.info("[YSM] Downloaded & Cached: " + outFile.getAbsolutePath());
-                    byte[] decompressed = YsmCrypt.read(cachedFileData, clientKey);
-
-                    parseClaimed.add(ctx.modelId); // 记录已解析，避免优先线程重复处理
-                    parseAndLoadModel(decompressed, ctx.modelId, ctx.isAuth);
-                } catch (Exception e) {
-                    YesSteveModel.LOGGER.error("[YSM] Failed to save/parse downloaded model: " + ctx.modelId, e);
-                } finally {
-                    if (pendingModelsCount.decrementAndGet() <= 0) {
-                        YesSteveModel.LOGGER.info("[YSM] All missing models downloaded and loaded successfully!");
-                        onSyncComplete();
+        byte[] fileBuffer = payload.incoming;
+        payload.incoming = null;
+        pendingDownloads.remove(uuid);
+        byte[] downloadKey = serverKey;
+        Map<String, CatalogModel> catalog = modelCatalog;
+        cacheWriteExecutor.execute(() -> {
+            Path temporaryFile = null;
+            try {
+                if (catalog != modelCatalog) return;
+                byte[] data = YsmCrypt.transcodeServerDataToClientCache(fileBuffer, downloadKey, payload.key, hash1, hash2);
+                temporaryFile = Files.createTempFile(payload.path.getParent(), "ysm-", ".tmp");
+                Files.write(temporaryFile, data);
+                Files.move(temporaryFile, payload.path, StandardCopyOption.REPLACE_EXISTING);
+                payload.available = true;
+            } catch (Exception e) {
+                YesSteveModel.LOGGER.error("[YSM] Failed to cache downloaded model {}", uuid, e);
+            } finally {
+                if (temporaryFile != null) {
+                    try {
+                        Files.deleteIfExists(temporaryFile);
+                    } catch (IOException e) {
+                        YesSteveModel.LOGGER.warn("[YSM] Failed to remove temporary cache file {}", temporaryFile, e);
                     }
                 }
-            });
-        }
+                Minecraft.getInstance().execute(() -> finishCacheDownload(catalog));
+            }
+        });
     }
 
+    private static void finishCacheDownload(Map<String, CatalogModel> catalog) {
+        if (catalog != modelCatalog) return;
+        int remaining = pendingModelsCount.decrementAndGet();
+        if (syncState.currentState == SyncState.SYNCING) {
+            int downloaded = ++syncState.syncedModels;
+            forEachGuiWidget(widget -> widget.onSyncProgress(syncState.totalModels, downloaded));
+        }
+        if (remaining == 0) onSyncComplete();
+    }
 
-    private static void parseAndLoadModel(byte[] decompressed, String modelId, boolean isAuth) {
-        try {
-//            if (true) return;
-            // IR
-
-            try (YSMBinaryDeserializer deserializer = new YSMBinaryDeserializer(decompressed, 32)) {
-                RawYsmModel rawModel = deserializer.deserializeKeepOpen();
-                YSMByteBuf reader = deserializer.getReader();
-
-                // 读取版本号
-                rawModel.footer.version = reader.readVarInt();// 65535 或 32
-
-                rawModel.footer.unkInt1 = reader.readVarInt(); // 待分析
-                if (rawModel.footer.unkInt1 != 0) {
-                    rawModel.footer.rand = reader.readString();
-                }
-
-                rawModel.footer.time = reader.readVarLong();
-
-                if (rawModel.footer.unkInt1 != 0) {
-                    rawModel.footer.extra = reader.readString();
-                    rawModel.footer.unkInt2 = reader.readVarInt();
-                }
-
-                // 组装到客户端模型
-                ClientModelInfo parsedBundle = YSMClientMapper.buildParsedBundle(rawModel, modelId);
-                onModelDataReceived(parsedBundle, modelId, false, isAuth);
+    private static ModelAssembly parseModel(byte[] decompressed, String modelId, boolean isAuth) throws Exception {
+        try (YSMBinaryDeserializer deserializer = new YSMBinaryDeserializer(decompressed, 32)) {
+            RawYsmModel rawModel = deserializer.deserializeKeepOpen();
+            YSMByteBuf reader = deserializer.getReader();
+            rawModel.footer.version = reader.readVarInt();
+            rawModel.footer.unkInt1 = reader.readVarInt();
+            if (rawModel.footer.unkInt1 != 0) {
+                rawModel.footer.rand = reader.readString();
             }
-        } catch (Exception e) {
-            YesSteveModel.LOGGER.error("[YSM] Failed to parse and load model: " + modelId, e);
+            rawModel.footer.time = reader.readVarLong();
+            if (rawModel.footer.unkInt1 != 0) {
+                rawModel.footer.extra = reader.readString();
+                rawModel.footer.unkInt2 = reader.readVarInt();
+            }
+            return ModelAssemblyFactory.buildAssembly(YSMClientMapper.buildParsedBundle(rawModel, modelId), false, isAuth);
         }
     }
 
@@ -527,31 +463,20 @@ public class ClientModelManager {
         serverKey = null;
         clientKey = null;
 
-        modelPhraseExecutor.getQueue().clear();
-        parseClaimed.clear();
-        priorityParseExecutor.getQueue().clear();
-
+        cacheWriteExecutor.getQueue().clear();
+        modelLoadExecutor.getQueue().clear();
         currentCacheFolderName = null;
+        localPlayerModelId = null;
         pendingModelsCount.set(0);
-        cachedModelHashes.clear();
+        // The local catalog shares disk payload descriptors, including completed downloads.
+        pendingDownloads.values().forEach(payload -> payload.incoming = null);
+        pendingDownloads.clear();
+        modelCatalog = Collections.unmodifiableMap(copyCatalog(localCatalog));
+        removeModels(modelAssemblyMap.keySet().stream().filter(id -> !"default".equals(id)).toList());
+        modelUsers.clear();
+        serverConnection = null;
 
-        serverModels.clear();
-
-        Map<String, ModelPackData> oldPreviews = modelPackMap;
-        if (oldPreviews != null && !oldPreviews.isEmpty()) {
-            for (ModelPackData preview : oldPreviews.values()) {
-                if (preview.getTexture() != null) {
-                    ResourceLocation loc = FileTypeUtil.getPackIconLocation(preview.getPath());
-                    Minecraft.getInstance().execute(() -> {
-                        Minecraft.getInstance().getTextureManager().release(loc);
-                    });
-                }
-            }
-        }
-
-        modelPackMap = new Object2ReferenceOpenHashMap<>();
-        pendingModelCallback = null;
-        pendingModelQueue.clear();
+        onModelPacksReceived(localPacks);
 
         forEachGuiWidget(l -> {
             try {
@@ -659,7 +584,7 @@ public class ClientModelManager {
             }
         }
         Connection connection = serverConnection;
-        if (!connection.isConnected()) {
+        if (connection == null || !connection.isConnected()) {
             return;
         }
         try {
@@ -670,9 +595,12 @@ public class ClientModelManager {
     }
 
     public static void startSync(Connection connection, ByteBuffer byteBuffer) {
-        YesSteveModel.LOGGER.info("[YSM] startSync called, syncStep={}", syncStep);
-        serverConnection = connection;
-        processServerData(byteBuffer);
+        Minecraft.getInstance().execute(() -> {
+            if (!connection.isConnected()) return;
+            YesSteveModel.LOGGER.info("[YSM] startSync called, syncStep={}", syncStep);
+            serverConnection = connection;
+            processServerData(byteBuffer);
+        });
     }
 
     public static void onSyncConnected() {
@@ -721,7 +649,8 @@ public class ClientModelManager {
         }
 
         for (ModelPackData packData : modelPackMap.values()) {
-            if (!newPackMap.containsKey(packData.getPath()) && packData.getTexture() != null) {
+            ModelPackData replacement = newPackMap.get(packData.getPath());
+            if (packData.getTexture() != null && (replacement == null || replacement.getTexture() == null)) {
                 ResourceLocation location = FileTypeUtil.getPackIconLocation(packData.getPath());
                 Minecraft.getInstance().submit(() -> Minecraft.getInstance().getTextureManager().release(location));
             }
@@ -729,97 +658,162 @@ public class ClientModelManager {
         modelPackMap = newPackMap;
     }
 
-    private static void onModelContextsUpdated(String[] removedModelIds, String[] previousModelIds, String[] updatedModelIds, boolean[] isModelReady) {
-        Minecraft.getInstance().execute(() -> {
-            Object2ReferenceOpenHashMap<String, ModelAssembly> map = new Object2ReferenceOpenHashMap<>(modelAssemblyMap);
-            if (removedModelIds != null) {
-                ArrayList<ModelAssembly> removed = new ArrayList<>(removedModelIds.length);
-                for (String str : removedModelIds) {
-                    ModelAssembly assembly = map.remove(str);
-                    if (assembly != null) {
-                        removed.add(assembly);
-                    }
-                }
-                Minecraft.getInstance().execute(() -> {
-                    for (ModelAssembly assembly : removed) {
-                        for (AbstractTexture tex : assembly.getTextures())
-                            UploadManager.removeTexture(tex);
-                    }
-                });
-            }
-            if (previousModelIds != null) {
-                ModelAssembly[] modelAssemblies = new ModelAssembly[previousModelIds.length];
-                for (int i = 0; i < previousModelIds.length; i++) {
-                    modelAssemblies[i] = map.remove(previousModelIds[i]);
-                }
-                for (int i = 0; i < modelAssemblies.length; i++) {
-                    ModelAssembly modelAssembly = modelAssemblies[i];
-                    if (modelAssembly != null) {
-                        modelAssembly.getTextureRegistry().setAuthModel(isModelReady[i]);
-                        map.put(updatedModelIds[i], modelAssembly);
-                    }
-                }
-            }
-            modelAssemblyMap = map;
-            if ((removedModelIds != null && removedModelIds.length > 0) || (previousModelIds != null && previousModelIds.length > 0)) {
-                forEachGuiWidget(guiWidget -> {
-                    guiWidget.onModelsLoaded(map);
-                });
-            }
-        });
+    private static Map<String, CatalogModel> copyCatalog(Map<String, CatalogModel> source) {
+        Map<String, CatalogModel> copy = new LinkedHashMap<>();
+        source.forEach((id, model) -> copy.put(id, new CatalogModel(model.payload, model.requiresAuthorization)));
+        return copy;
     }
 
-    /**
-     * 优先解析“本地玩家正在使用的模型”。
-     * 进世界时约 900 个模型按服务端下发顺序排队解析（单线程，约 14 秒），
-     * 自己用的那个常常排在很后面；这里把它插队到独立线程立刻解析，其余模型照常排队。
-     */
+    private static void installCatalog(Map<String, CatalogModel> models, ModelPackData[] packs) {
+        Map<String, CatalogModel> previous = modelCatalog;
+        modelCatalog = Collections.unmodifiableMap(models);
+        modelLoadExecutor.getQueue().clear();
+        List<String> obsolete = new ArrayList<>();
+        for (String id : modelAssemblyMap.keySet()) {
+            if ("default".equals(id)) continue;
+            CatalogModel old = previous.get(id);
+            CatalogModel next = models.get(id);
+            if (old == null || next == null || !next.payload.available || !old.payload.path.equals(next.payload.path)) {
+                obsolete.add(id);
+            } else {
+                next.lastUsed = old.lastUsed;
+                modelAssemblyMap.get(id).getTextureRegistry().setAuthModel(next.requiresAuthorization);
+            }
+        }
+        removeModels(obsolete);
+        onModelPacksReceived(packs);
+        forEachGuiWidget(widget -> widget.onModelsLoaded(modelAssemblyMap));
+        requestModel(localPlayerModelId);
+    }
+
+    public static Set<String> getAvailableModelIds() {
+        Set<String> ids = new LinkedHashSet<>(modelCatalog.keySet());
+        if (localModelContext != null || modelAssemblyMap.containsKey("default")) ids.add("default");
+        return ids;
+    }
+
+    public static boolean requiresAuthorization(String modelId) {
+        CatalogModel entry = modelCatalog.get(modelId);
+        return entry != null && entry.requiresAuthorization;
+    }
+
     public static void prioritizeLocalModel(String modelId) {
-        if (modelId == null || modelId.isEmpty()) {
-            return;
-        }
         localPlayerModelId = modelId;
-        Map<String, ModelAssembly> loaded = modelAssemblyMap;
-        if (loaded != null && loaded.containsKey(modelId)) {
-            return; // 已经在内存里了
-        }
-        ServerModelContext target = null;
-        for (ServerModelContext candidate : serverModels.values()) {
-            if (modelId.equals(candidate.modelId)) {
-                target = candidate;
-                break;
-            }
-        }
-        if (target == null) {
-            return; // 服务端还没下发这个模型的元数据
-        }
-        if (clientKey == null) {
+        requestModel(modelId);
+    }
+
+    public static void requestModel(@Nullable String modelId) {
+        if (modelId == null || "default".equals(modelId)) return;
+        CatalogModel entry = modelCatalog.get(modelId);
+        if (entry == null) return;
+        long now = System.nanoTime();
+        entry.lastUsed = now;
+        if (modelAssemblyMap.containsKey(modelId) || entry.loading || !entry.payload.available
+                || (entry.retryAt != 0 && now - entry.retryAt < 0)) return;
+
+        entry.loading = true;
+        if (modelLoadExecutor.getQueue().remainingCapacity() == 0) {
+            entry.loading = false;
+            entry.retryAt = now + RETRY_DELAY;
             return;
         }
-        String folder = currentCacheFolderName != null ? currentCacheFolderName : "default_cache";
-        File cacheDir = ServerModelManager.CACHE_CLIENT.resolve(folder).toFile();
-        File cachedFile = new File(cacheDir, YSMClientCache.generateCacheFileName(target.hash1, target.hash2, clientKey));
-        if (!YSMClientCache.verifyFileContent(cachedFile, target.hash1, target.hash2)) {
-            return; // 本地没有有效缓存，等正常下载流程
-        }
-        if (!parseClaimed.add(modelId)) {
-            return; // 已经安排过了
-        }
-        final ServerModelContext ctx = target;
-        final File file = cachedFile;
-        priorityParseExecutor.submit(() -> {
-            if (clientKey == null) {
-                return;
+        // Model assembly inherits animations from the built-in default model.
+        runPendingModelCallback();
+        modelLoadExecutor.execute(() -> loadRequestedModel(modelId, entry));
+    }
+
+    private static void loadRequestedModel(String modelId, CatalogModel entry) {
+        ModelAssembly assembly = null;
+        boolean failed = false;
+        try {
+            if (modelCatalog.get(modelId) == entry && System.nanoTime() - entry.lastUsed <= REQUEST_MAX_AGE) {
+                CachedPayload payload = entry.payload;
+                byte[] data = YsmCrypt.read(Files.readAllBytes(payload.path), payload.key);
+                assembly = parseModel(data, modelId, entry.requiresAuthorization);
             }
-            try {
-                YesSteveModel.LOGGER.info("[YSM] Priority loading local model: " + modelId);
-                byte[] fileBytes = Files.readAllBytes(file.toPath());
-                byte[] decompressed = YsmCrypt.read(fileBytes, clientKey);
-                parseAndLoadModel(decompressed, modelId, ctx.isAuth);
-            } catch (Exception e) {
-                YesSteveModel.LOGGER.error("[YSM] Failed to priority-load model: " + modelId, e);
+        } catch (Exception e) {
+            failed = true;
+            YesSteveModel.LOGGER.error("[YSM] Failed to load requested model {}", modelId, e);
+        } finally {
+            ModelAssembly result = assembly;
+            boolean retryLater = failed;
+            Minecraft.getInstance().execute(() -> finishModelLoad(modelId, entry, result, retryLater));
+        }
+    }
+
+    private static void finishModelLoad(String modelId, CatalogModel entry, @Nullable ModelAssembly assembly, boolean failed) {
+        if (modelCatalog.get(modelId) != entry) return;
+        entry.loading = false;
+        if (failed) entry.retryAt = System.nanoTime() + FAILED_MODEL_DELAY;
+        if (assembly == null || System.nanoTime() - entry.lastUsed > REQUEST_MAX_AGE) return;
+
+        var updated = new Object2ReferenceOpenHashMap<>(modelAssemblyMap);
+        updated.put(modelId, assembly);
+        modelAssemblyMap = updated;
+        forEachGuiWidget(widget -> widget.onModelsUpdated(updated));
+        YesSteveModel.LOGGER.debug("[YSM] Loaded model on demand: {} ({} resident)", modelId, updated.size());
+    }
+
+    public static Optional<ModelAssembly> getModelForEntity(GeoEntity<?> user) {
+        String id = user.getModelId();
+        var player = Minecraft.getInstance().player;
+        var entity = user.getEntity();
+        int distance = GeneralConfig.MODEL_LOAD_DISTANCE.get();
+        if (!"default".equals(id) && !(user instanceof PlayerPreviewEntity)
+                && (player == null || (entity != player && (entity.level() != player.level() || entity.distanceToSqr(player) > distance * distance)))) {
+            return Optional.empty();
+        }
+        requestModel(id);
+        Optional<ModelAssembly> assembly = getModelContext(id);
+        if (!"default".equals(id) && assembly.isPresent()) modelUsers.put(user, Boolean.TRUE);
+        return assembly;
+    }
+
+    public static void tickModelCache() {
+        var player = Minecraft.getInstance().player;
+        if (player != null) {
+            var self = player.getCapability(PlayerCapabilityProvider.PLAYER_CAP);
+            requestModel(self == null || "default".equals(self.getModelId()) ? localPlayerModelId : self.getModelId());
+            if (!GeneralConfig.DISABLE_OTHER_MODEL.get()) {
+                int distance = GeneralConfig.MODEL_LOAD_DISTANCE.get();
+                for (var nearby : player.level().players()) {
+                    if (nearby == player || nearby.isSpectator() || nearby.distanceToSqr(player) > distance * distance) continue;
+                    var capability = nearby.getCapability(PlayerCapabilityProvider.PLAYER_CAP);
+                    if (capability != null && capability.isModelActive()) requestModel(capability.getModelId());
+                }
             }
-        });
+        }
+        long now = System.nanoTime();
+        if (now - lastPruneAt < TimeUnit.SECONDS.toNanos(1)) return;
+        lastPruneAt = now;
+        long maxIdle = TimeUnit.SECONDS.toNanos(GeneralConfig.MODEL_IDLE_UNLOAD_SECONDS.get());
+        List<String> expired = new ArrayList<>();
+        for (String id : modelAssemblyMap.keySet()) {
+            CatalogModel entry = modelCatalog.get(id);
+            if (entry != null && !"default".equals(id) && now - entry.lastUsed >= maxIdle) expired.add(id);
+        }
+        if (!expired.isEmpty()) {
+            removeModels(expired);
+            YesSteveModel.LOGGER.debug("[YSM] Released {} idle models ({} resident)", expired.size(), modelAssemblyMap.size());
+        }
+    }
+
+    private static void removeModels(Collection<String> ids) {
+        if (ids.isEmpty()) return;
+        var updated = new Object2ReferenceOpenHashMap<>(modelAssemblyMap);
+        Set<ModelAssembly> removed = Collections.newSetFromMap(new IdentityHashMap<>());
+        for (String id : ids) {
+            ModelAssembly assembly = updated.remove(id);
+            if (assembly != null) removed.add(assembly);
+        }
+        modelAssemblyMap = updated;
+        for (GeoEntity<?> user : new ArrayList<>(modelUsers.keySet())) {
+            user.invalidateModels(removed);
+        }
+        forEachGuiWidget(widget -> widget.onModelsUpdated(updated));
+        for (ModelAssembly assembly : removed) {
+            for (AbstractTexture tex : assembly.getTextures()) UploadManager.disposeTexture(tex);
+        }
     }
 
     public static String getLocalPlayerModelId() {
@@ -891,8 +885,7 @@ public class ClientModelManager {
 
     private static void onSyncComplete() {
         syncStep = 1;
-        serverModels.clear();
-        cachedModelHashes.clear();
+        pendingDownloads.clear();
 
         Minecraft.getInstance().execute(() -> {
             syncState.setState(SyncState.IDLE);

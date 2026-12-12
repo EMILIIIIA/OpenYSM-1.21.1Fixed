@@ -629,23 +629,30 @@ public final class ServerModelManager {
      * FileSystems.newFileSystem 会直接抛 "invalid CEN header (bad entry name)"，
      * 所以这里按 UTF-8 / GBK 依次尝试，取"看起来像模型"（有 ysm.json 或 main.json）的那次。
      */
-    private static Map<String, byte[]> readModelZip(Path path) {
-        Map<String, byte[]> utf8 = readZipEntries(path, StandardCharsets.UTF_8);
+    private static Map<String, byte[]> readModelZip(Path path) throws IOException {
+        Map<String, byte[]> utf8;
+        try {
+            utf8 = normalizeZipRoot(readZipEntries(path, StandardCharsets.UTF_8));
+        } catch (IllegalArgumentException malformedUtf8Name) {
+            return normalizeZipRoot(readZipEntries(path, Charset.forName("GBK")));
+        }
         if (looksLikeModelEntries(utf8)) {
             return utf8;
         }
-        Map<String, byte[]> gbk = readZipEntries(path, Charset.forName("GBK"));
-        Map<String, byte[]> best = looksLikeModelEntries(gbk) ? gbk : (utf8.isEmpty() ? gbk : utf8);
-        if (looksLikeModelEntries(best)) {
-            return best;
+        try {
+            Map<String, byte[]> gbk = normalizeZipRoot(readZipEntries(path, Charset.forName("GBK")));
+            return looksLikeModelEntries(gbk) || utf8.isEmpty() ? gbk : utf8;
+        } catch (IllegalArgumentException malformedGbkName) {
+            return utf8;
         }
-        // 有些 zip 外面多套了一层目录（如 violet/models/main.json、2b/ysm.json），
-        // 把统一的前缀目录剥掉再试一次。
-        Map<String, byte[]> unwrapped = unwrapSingleRoot(best);
-        if (unwrapped != null && looksLikeModelEntries(unwrapped)) {
-            return unwrapped;
+    }
+
+    private static Map<String, byte[]> normalizeZipRoot(Map<String, byte[]> files) {
+        if (looksLikeModelEntries(files)) {
+            return files;
         }
-        return best;
+        Map<String, byte[]> unwrapped = unwrapSingleRoot(files);
+        return unwrapped != null && looksLikeModelEntries(unwrapped) ? unwrapped : files;
     }
 
     @Nullable
@@ -699,7 +706,7 @@ public final class ServerModelManager {
                 || files.containsKey("models/arm.json");
     }
 
-    private static Map<String, byte[]> readZipEntries(Path path, Charset charset) {
+    private static Map<String, byte[]> readZipEntries(Path path, Charset charset) throws IOException {
         Map<String, byte[]> files = new LinkedHashMap<>();
         try (java.util.zip.ZipInputStream zis = new java.util.zip.ZipInputStream(Files.newInputStream(path), charset)) {
             java.util.zip.ZipEntry entry;
@@ -709,8 +716,6 @@ public final class ServerModelManager {
                 }
                 files.put(entry.getName(), zis.readAllBytes());
             }
-        } catch (Exception e) {
-            YesSteveModel.LOGGER.debug("[YSM] zip read failed (" + charset + "): " + path, e);
         }
         return files;
     }
@@ -810,6 +815,9 @@ public final class ServerModelManager {
         if (sha256 == null || sha256.isEmpty()) return null;
 
         try {
+            // Format 32 requires a base texture for every projectile and vehicle.
+            model.projectiles.values().removeIf(entity -> entity.textures.isEmpty());
+            model.vehicles.values().removeIf(entity -> entity.textures.isEmpty());
             long[] hashes = YsmCrypt.calculateModelHashes(sha256, serverKey);
             String cacheFileName = String.format("%016x%016x", hashes[0], hashes[1]);
             Path cacheFile = serverCacheDir.resolve(cacheFileName);

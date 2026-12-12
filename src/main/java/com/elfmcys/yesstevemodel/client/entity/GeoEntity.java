@@ -24,6 +24,7 @@ import org.jetbrains.annotations.Nullable;
 
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.Future;
 
 public abstract class GeoEntity<T extends Entity> extends AnimatableEntity<T> {
@@ -115,7 +116,11 @@ public abstract class GeoEntity<T extends Entity> extends AnimatableEntity<T> {
     }
 
     private void refreshModel() {
-        ClientModelManager.getModelContext(this.modelId).ifPresentOrElse(assembly -> {
+        refreshModel(ClientModelManager.getModelForEntity(this));
+    }
+
+    private void refreshModel(Optional<ModelAssembly> available) {
+        available.ifPresentOrElse(assembly -> {
             if (this.renderShape == null || this.renderShape.isDefault || assembly != this.renderShape.context) {
                 this.renderShape = buildRenderShape(assembly, false);
             }
@@ -147,6 +152,13 @@ public abstract class GeoEntity<T extends Entity> extends AnimatableEntity<T> {
     public void onModelLoaded(ModelAssembly modelAssembly) {
         this.renderShape.audioProvider = AudioStreamCache.getOrCreateProvider(modelAssembly);
         this.renderLayers = modelAssembly.getExpressionCache().getEvents().get(MolangEventDispatcher.DEFER);
+    }
+
+    public final void invalidateModels(Set<ModelAssembly> removed) {
+        if (!removed.contains(this.modelAssembly) && (this.renderShape == null || !removed.contains(this.renderShape.context))) return;
+        awaitAsyncResult();
+        clearModel();
+        refreshModel(Optional.empty());
     }
 
     public void clearModel() {
