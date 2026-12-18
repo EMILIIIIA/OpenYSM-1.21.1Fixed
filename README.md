@@ -102,6 +102,14 @@ $env:JAVA_HOME = "C:\Program Files\Eclipse Adoptium\jdk-21.0.12.101-hotspot"
 
 ---
 
+## 代码审查
+
+对自有代码（`com.elfmcys.yesstevemodel` / `rip.ysm` / `com.ysm`，711 个文件约 4.9 万行，
+不含随附的 Opus/zstd/Ogg 第三方源码）做了一轮静态审查，问题清单见
+[docs/code-review.csv](docs/code-review.csv)（46 项：高 4 / 中 22 / 低 17 / 提示 3）。
+
+---
+
 ## 已知问题
 
 - 极少数老格式模型（`format <= 15`）的 `parallel` 剪辑本身数据畸形（0 骨骼 / 长度为 `Infinity`），
