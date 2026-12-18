@@ -4,6 +4,26 @@
 
 ---
 
+## v2.6.5-1.21.1-fix5
+
+**现象**　开光影（Iris）时，玩家的影子仍是原版史蒂夫形状，不是 YSM 模型。
+
+**根因**　光影兼容层 `OculusCompat` 写死查找 modId `oculus`（1.20.x 的 Oculus 时代命名），
+但 1.21.1 上光影模组的 modId 是 `iris`。于是 `init()` 从未命中，`IS_LOADED` 恒为 `false`，
+`isPBRActive()`（= `IrisApi.isRenderingShadowPass()`）永远返回 `false`，
+影子渲染阶段识别不出自己在影子 pass 中，原版本体没有被取消/替换。
+
+**改动**　`OculusCompat.init()` 改成先查 `iris` 再回退 `oculus`。
+
+**结果**　日志实测影子 pass 中 `RenderPlayerEvent.Pre` 命中 263 次且全部取消原版渲染（`shadowPass=true canceled=true`），
+影子变为 YSM 模型。
+
+**另注（非模组代码问题）**　左上角纸娃娃（`yes_steve_model:ysm_extra_player`）掉帧是 Gnetum 的 HUD 多帧分摊导致：
+`config/gnetum.json` 的 `maxFps=20`、`numberOfPasses=3`，并把该元素排在 pass 3。
+将 `mapVanillaElements["yes_steve_model:ysm_extra_player"].enabled.value` 改为 `OFF`（逐元素白名单）即可恢复每帧渲染。
+
+---
+
 ## v2.6.5-1.21.1-fix4
 
 - 客户端先登记服务端目录，再按需从磁盘解析自身、附近实体和预览模型，闲置后释放模型、贴图和音频资源。

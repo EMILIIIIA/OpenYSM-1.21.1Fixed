@@ -35,6 +35,11 @@ Minecraft **1.21.1 / NeoForge** 上的 YesSteveModel（YSM）客户端与服务�
 
 完整记录见 [CHANGELOG.md](CHANGELOG.md)。
 
+### fix5 · 光影下的模型影子
+
+- 开光影时影子是原版史蒂夫形状：光影兼容层查找 modId `oculus`，1.21.1 上光影 modId 是 `iris`，
+  导致 `isRenderingShadowPass()` 永远为 false。现已改为先查 `iris` 再回退 `oculus`。
+
 ### fix4 · 按需加载和稳定性
 
 - 进服先登记模型目录。当前模型、附近玩家正在使用的模型和模型选择器里的预览，从磁盘缓存按需解析。

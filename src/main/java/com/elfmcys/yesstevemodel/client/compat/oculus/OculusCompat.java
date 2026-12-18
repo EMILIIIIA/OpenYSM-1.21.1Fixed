@@ -30,7 +30,15 @@ public class OculusCompat {
     private static boolean pbrActive = false;
 
     public static void init() {
-        ModList.get().getModContainerById(MOD_ID).ifPresent(modContainer -> {
+        // 1.20.x 上这个兼容层叫 Oculus（modId=oculus），1.21.1 起统一为 Iris（modId=iris）。
+        // 这里只查 "oculus" 会导致 1.21.1 上 IS_LOADED 恒为 false：
+        // isPBRActive()（= IrisApi.isRenderingShadowPass()）永远返回 false，
+        // 于是光影影子阶段没有走“跳过本体/首人称”分支，影子仍是原版模型。
+        var container = ModList.get().getModContainerById("iris");
+        if (container.isEmpty()) {
+            container = ModList.get().getModContainerById(MOD_ID);
+        }
+        container.ifPresent(modContainer -> {
             try {
                 if (modContainer.getModInfo().getVersion().compareTo(new DefaultArtifactVersion("1.7.0")) >= 0) {
                     vertexFormat = IrisVertexFormats.ENTITY;
