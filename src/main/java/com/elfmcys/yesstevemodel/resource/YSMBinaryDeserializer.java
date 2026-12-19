@@ -152,6 +152,17 @@ public class YSMBinaryDeserializer implements AutoCloseable{
             if (tex != null) tex.hash = textureHash;
         }
 
+        // Legacy containers list the arrow texture alongside the player's textures.
+        RawYsmModel.RawSubEntity arrow = model.projectiles.get("minecraft:arrow");
+        if (arrow != null && model.mainEntity.textures.size() > 1) {
+            RawYsmModel.RawTexture arrowTexture = model.mainEntity.textures.remove("arrow.png");
+            if (arrowTexture != null) {
+                arrow.textures.put(arrowTexture.name, arrowTexture);
+                RawYsmModel.RawAnimationFile arrowAnimations = tempAnims.get(5);
+                if (arrowAnimations != null) arrow.animationFiles.put("arrow", arrowAnimations);
+            }
+        }
+
         String unkString = reader.readString();
         System.out.println(unkString);
     }

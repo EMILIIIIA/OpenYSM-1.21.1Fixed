@@ -238,13 +238,27 @@ public class YSMClientMapper {
         return encodeToPng(img, data);
     }
 
+    static Collection<RawYsmModel.RawTexture> playerTextures(RawYsmModel model) {
+        var textures = model.mainEntity.textures;
+        // A previous format-32 cache writer left the legacy arrow image in this exact two-texture
+        // layout and dropped the arrow geometry. Keep that cache usable without changing custom defaults.
+        if (model.formatVersion == 32 && model.projectiles.isEmpty() && textures.size() == 2
+                && "default".equals(model.properties.defaultTexture)
+                && model.mainEntity.animationFiles.containsKey("arrow")
+                && textures.containsKey("texture.png") && textures.containsKey("arrow.png")) {
+            return List.of(textures.get("texture.png"));
+        }
+        return textures.values();
+    }
+
     public static ClientModelInfo buildParsedBundle(RawYsmModel raw, String modelId) {
         Map<String, OuterFileTexture> mainTextures = new LinkedHashMap<>();
-        int textureCount = Math.max(1, raw.mainEntity.textures.size());
+        Collection<RawYsmModel.RawTexture> playerTextures = playerTextures(raw);
+        int textureCount = Math.max(1, playerTextures.size());
 
         List<BufferedImage> imagesList = new ArrayList<>();
 
-        for (RawYsmModel.RawTexture rt : raw.mainEntity.textures.values()) {
+        for (RawYsmModel.RawTexture rt : playerTextures) {
             BufferedImage img = decodeToImage(rt.data, rt.imageFormat, rt.width, rt.height);
             imagesList.add(img);
 
@@ -439,6 +453,18 @@ public class YSMClientMapper {
         mesh.bakedBones = bakedBones;
         if (NativeLibLoader.isLoaded()) mesh.buildNativeCache();
         return mesh;
+    }
+
+    static void repairHandParent(RawYsmModel.RawGeometry geometry, Map<String, String> parents) {
+        // xtllxpf shipped with both hands under LeftForeArm. Scope the correction to the
+        // affected body and first-person geometries so other authored cross-hand rigs are preserved.
+        if (("e8b6d338e098f1a3606934c66a3ab9ac116cd9310e34145df6136fd749ee16b8".equals(geometry.sha256)
+                || "843c5fa5cd9d75959e96df11fb906dc32bd9a2ff115cc844f59613dae43b82a6".equals(geometry.sha256))
+                && "LeftForeArm".equals(parents.get("RightHand"))
+                && "LeftForeArm".equals(parents.get("LeftHand"))
+                && "RightArm".equals(parents.get("RightForeArm"))) {
+            parents.put("RightHand", "RightForeArm");
+        }
     }
 
     private static Map<String, Animation> buildAnimations(RawYsmModel.RawAnimationFile animFile, boolean mergeMultilineExpr) {
