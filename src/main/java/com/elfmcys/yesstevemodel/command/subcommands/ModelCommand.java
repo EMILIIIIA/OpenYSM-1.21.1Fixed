@@ -22,15 +22,15 @@ import net.minecraft.commands.Commands;
 import net.minecraft.commands.arguments.EntityArgument;
 import net.minecraft.commands.arguments.selector.EntitySelector;
 import net.minecraft.network.chat.Component;
+import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
-import net.neoforged.api.distmarker.Dist;
-import net.neoforged.fml.loading.FMLEnvironment;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.commons.lang3.time.StopWatch;
 
 import java.util.Collection;
 import java.util.Objects;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 public class ModelCommand {
 
@@ -124,44 +124,37 @@ public class ModelCommand {
         return Command.SINGLE_SUCCESS;
     }
 
+    private static final AtomicBoolean RELOAD_IN_PROGRESS = new AtomicBoolean();
+
     private static int reloadAllPack(CommandContext<CommandSourceStack> context) {
-        StopWatch watch = StopWatch.createStarted();
-        try {
-            // 强制重扫：loadModels() 现在会复用上次扫描结果，重载命令必须先让扫描缓存失效
-            ServerModelManager.reloadPacks();
-        } catch (Exception e) {
-            YSMMessageFormatter.sendServerMessage(context.getSource(),
-                    YSMMessageFormatter.withPrefix(Component.literal("YSM reload failed: " + e)), true);
+        CommandSourceStack source = context.getSource();
+        if (!RELOAD_IN_PROGRESS.compareAndSet(false, true)) {
+            source.sendFailure(Component.translatable("message.yes_steve_model.model.reload.in_progress"));
             return 0;
         }
-        if (!ServerModelManager.loadModels(result -> {
-            if (result.getErrorMessage() != null) {
-                YSMMessageFormatter.sendServerMessage(context.getSource(), YSMMessageFormatter.withPrefix(result.getErrorMessage()), true);
-            }
-            if (result.isSuccess()) {
-                YSMMessageFormatter.sendServerMessage(context.getSource(), Component.translatable("message.yes_steve_model.model.reload.complete", Double.valueOf(watch.getTime(TimeUnit.MICROSECONDS) / 1000.0d)), true);
-                watch.reset();
-                watch.start();
-            }
-        }, data -> {
-            watch.stop();
-            if (!data.isEnabled()) {
-                YSMMessageFormatter.sendServerMessage(context.getSource(), YSMMessageFormatter.withPrefix(data.getDisplayComponent()), true);
-                return;
-            }
-            if (!data.getUuidComponentMap().isEmpty()) {
-                for (Component component : data.getUuidComponentMap().values()) {
-                    YSMMessageFormatter.sendServerMessage(context.getSource(), YSMMessageFormatter.withPrefix(component), true);
+
+        StopWatch watch = StopWatch.createStarted();
+        MinecraftServer server = source.getServer();
+        Thread.ofVirtual().name("YSM Model Reload").start(() -> {
+            try {
+                if (!ServerModelManager.reloadModels(result -> server.execute(() -> {
+                    if (result.isSuccess()) {
+                        source.sendSuccess(() -> Component.translatable("message.yes_steve_model.model.reload.complete",
+                                watch.getTime(TimeUnit.MICROSECONDS) / 1000.0d), true);
+                    } else {
+                        source.sendFailure(result.getErrorMessage() != null ? result.getErrorMessage()
+                                : Component.literal("YSM reload failed. See the server log."));
+                    }
+                }))) {
+                    server.execute(() -> source.sendFailure(Component.literal("YSM reload failed. See the server log.")));
                 }
-                if (FMLEnvironment.dist == Dist.DEDICATED_SERVER) {
-                    YSMMessageFormatter.sendServerMessage(context.getSource(), Component.translatable("message.yes_steve_model.model.sync.complete", Double.valueOf(watch.getTime(TimeUnit.MICROSECONDS) / 1000.0d)), true);
-                }
+            } catch (Exception e) {
+                server.execute(() -> YSMMessageFormatter.sendServerMessage(source,
+                        YSMMessageFormatter.withPrefix(Component.literal("YSM reload failed: " + e)), true));
+            } finally {
+                RELOAD_IN_PROGRESS.set(false);
             }
-        })) {
-            context.getSource().sendFailure(Component.translatable("message.yes_steve_model.model.reload.in_progress"));
-            return Command.SINGLE_SUCCESS;
-        }
-        context.getSource().sendSuccess(() -> Component.translatable("message.yes_steve_model.model.reload.start"), true);
+        });
         return Command.SINGLE_SUCCESS;
     }
 

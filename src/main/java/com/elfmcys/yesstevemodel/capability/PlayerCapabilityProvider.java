@@ -44,20 +44,16 @@ public final class PlayerCapabilityProvider implements ICapabilityProvider<Entit
     @Override
     @Nullable
     public PlayerCapability getCapability(@NotNull Entity entity, Void context) {
-        if (entity instanceof Player player) {
-            PlayerCapability cap = cache.get(player);
-            if (cap != null) {
-                return cap;
-            }
-            cap = new PlayerCapability(player);
+        if (!(entity instanceof Player player)) {
+            return null;
+        }
+        return cache.computeIfAbsent(player, key -> {
+            PlayerCapability cap = new PlayerCapability(player);
             if (player instanceof LocalPlayer && persistedModelId != null) {
                 cap.initModelWithTexture(persistedModelId, persistedTextureName);
             }
-            cache.put(player, cap);
             return cap;
-        } else {
-            return cache.getOrDefault(entity, null);
-        }
+        });
     }
 
     public void invalidate(Entity entity) {

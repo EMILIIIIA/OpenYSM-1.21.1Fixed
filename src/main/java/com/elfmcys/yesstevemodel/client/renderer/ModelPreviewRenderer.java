@@ -356,38 +356,48 @@ public final class ModelPreviewRenderer {
 
     // 纸娃娃
     public static void renderPlayerOverlay(GuiGraphics guiGraphics, LocalPlayer localPlayer, double x, double y, float scale, float yawOffset, int zDepth, float partialTick) {
+        boolean previousExtraPlayerMode = isExtraPlayerMode;
+        PoseStack pose = guiGraphics.pose();
         setExtraPlayerMode(true);
-        PoseStack modelViewStack = guiGraphics.pose();
-        modelViewStack.pushPose();
-        modelViewStack.translate(x + (scale * 0.5d), y + (scale * 2.0f), 0.0d);
-        modelViewStack.scale(1.0f, 1.0f, -1.0f);
-        RenderSystem.applyModelViewMatrix();
+        pose.pushPose();
+        try {
+            pose.translate(x + (scale * 0.5d), y + (scale * 2.0f), 0.0d);
+            pose.scale(1.0f, 1.0f, -1.0f);
+            RenderSystem.applyModelViewMatrix();
 
-        guiGraphics.pose().pushPose();
-        guiGraphics.pose().translate(0.0f, 0.0f, -zDepth);
-        guiGraphics.pose().scale(scale, scale, scale);
+            pose.pushPose();
+            try {
+                pose.translate(0.0f, 0.0f, -zDepth);
+                pose.scale(scale, scale, scale);
 
-        Quaternionf rotationZ = com.mojang.math.Axis.ZP.rotationDegrees(180.1f);
-        Quaternionf rotationY = com.mojang.math.Axis.YP.rotationDegrees((Mth.lerp(partialTick, localPlayer.yBodyRotO, localPlayer.yBodyRot) + yawOffset) - 180.0f);
-        rotationZ.mul(rotationY);
-        guiGraphics.pose().mulPose(rotationZ);
+                Quaternionf rotationZ = com.mojang.math.Axis.ZP.rotationDegrees(180.1f);
+                Quaternionf rotationY = com.mojang.math.Axis.YP.rotationDegrees(
+                        (Mth.lerp(partialTick, localPlayer.yBodyRotO, localPlayer.yBodyRot) + yawOffset) - 180.0f);
+                rotationZ.mul(rotationY);
+                pose.mulPose(rotationZ);
 
-        Lighting.setupForEntityInInventory();
-        EntityRenderDispatcher entityRenderDispatcher = Minecraft.getInstance().getEntityRenderDispatcher();
-        rotationY.conjugate();
-        entityRenderDispatcher.overrideCameraOrientation(rotationY);
-        entityRenderDispatcher.setRenderShadow(false);
-
-        RenderSystem.runAsFancy(() -> {
-            entityRenderDispatcher.render(localPlayer, 0.0d, 0.0d, 0.0d, 0.0f, partialTick, guiGraphics.pose(), guiGraphics.bufferSource(), 15728880);
-        });
-
-        guiGraphics.flush();
-        entityRenderDispatcher.setRenderShadow(true);
-        guiGraphics.pose().popPose();
-        modelViewStack.popPose();
-        RenderSystem.applyModelViewMatrix();
-        Lighting.setupFor3DItems();
-        setExtraPlayerMode(false);
+                Lighting.setupForEntityInInventory();
+                EntityRenderDispatcher dispatcher = Minecraft.getInstance().getEntityRenderDispatcher();
+                Quaternionf previousOrientation = new Quaternionf(dispatcher.cameraOrientation());
+                rotationY.conjugate();
+                dispatcher.overrideCameraOrientation(rotationY);
+                dispatcher.setRenderShadow(false);
+                try {
+                    RenderSystem.runAsFancy(() -> dispatcher.render(localPlayer, 0.0d, 0.0d, 0.0d, 0.0f,
+                            partialTick, pose, guiGraphics.bufferSource(), 15728880));
+                    guiGraphics.flush();
+                } finally {
+                    dispatcher.setRenderShadow(true);
+                    dispatcher.overrideCameraOrientation(previousOrientation);
+                }
+            } finally {
+                pose.popPose();
+            }
+        } finally {
+            setExtraPlayerMode(previousExtraPlayerMode);
+            pose.popPose();
+            RenderSystem.applyModelViewMatrix();
+            Lighting.setupFor3DItems();
+        }
     }
 }

@@ -65,6 +65,10 @@ public final class CapabilityEvent {
         StarModelsCapability starModelsCap = getStarModelsCap(event.getEntity());
         if (modelInfoCap != null && oldModelInfoCap != null) {
             modelInfoCap.copyFrom(oldModelInfoCap);
+            if (event.getEntity() instanceof ServerPlayer player) {
+                // Join restores the saved selection, so carry the just-cloned state into NBT first.
+                ModelInfoCapabilityProvider.saveToPlayer(player, modelInfoCap);
+            }
         }
         if (authModelsCap != null && oldAuthModelsCap != null) {
             authModelsCap.copyFrom(oldAuthModelsCap);

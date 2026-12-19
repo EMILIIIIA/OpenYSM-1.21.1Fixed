@@ -86,73 +86,77 @@ public class AnimationProcessor<TEntity extends Entity> {
         int controllerCount = 0;
         int boneTransformCount = 0;
         boolean scaleFlushed = false;
-        for (IAnimationController controller : manager.getAnimationControllers()) {
-            String controllerName = controller.getName();
-            // pre_parallel 的缩放通道要在 main 之后、parallel 之前应用：
-            //   - 在 main 之前 → 换装开关被常规动画覆盖（真红/小黑点了没反应）
-            //   - 在 parallel 之后 → 会把 parallel 的表情可见性又盖回去（三月七表情失效）
-            // 旋转/位移仍留在原位（main 之前），否则会盖掉滑翔等状态姿态（鞘翅站桩）。
-            if (!scaleFlushed && controllerName != null && controllerName.startsWith("player.parallel_")) {
-                flushDeferredScale(evaluator, seekTime);
-                scaleFlushed = true;
-            }
-            if (this.needsInit) {
-                controller.init(this.bones, this.initExpressions);
-            }
-            if (z) {
-                controller.process(event, evaluator, z2);
-                controllerCount++;
-            }
-            boolean deprecatedMode = controller.isDeprecatedMode();
-            boolean deferScale = controllerName != null && controllerName.startsWith("player.pre_parallel_");
-            if (deferScale) {
-                this.deferredScaleControllers.add(controller);
-            }
-            controller.forEachTransform(provider -> {
-                BoneTopLevelSnapshot snapshot = ((BoneTransformProvider) provider).getBoneTarget();
-                if (!snapshot.isCurrentlyRunningAnimation) {
-                    snapshot.isCurrentlyRunningAnimation = true;
-                    this.modelRendererList.add(snapshot);
+        try {
+            for (IAnimationController controller : manager.getAnimationControllers()) {
+                String controllerName = controller.getName();
+                // pre_parallel 的缩放通道要在 main 之后、parallel 之前应用：
+                //   - 在 main 之前 → 换装开关被常规动画覆盖（真红/小黑点了没反应）
+                //   - 在 parallel 之后 → 会把 parallel 的表情可见性又盖回去（三月七表情失效）
+                // 旋转/位移仍留在原位（main 之前），否则会盖掉滑翔等状态姿态（鞘翅站桩）。
+                if (!scaleFlushed && controllerName != null && controllerName.startsWith("player.parallel_")) {
+                    flushDeferredScale(evaluator, seekTime);
+                    scaleFlushed = true;
                 }
-                ((BoneTransformProvider) provider).getRotation(evaluator).ifPresent(value -> {
-                    Vector3f vector3f = snapshot.currentValue;
-                    if (!snapshot.isCurrentlyRunningRotationAnimation) {
-                        snapshot.isCurrentlyRunningRotationAnimation = true;
-                        snapshot.rotation.set(0.0f, 0.0f, 0.0f);
+                if (this.needsInit) {
+                    controller.init(this.bones, this.initExpressions);
+                }
+                if (z) {
+                    controller.process(event, evaluator, z2);
+                    controllerCount++;
+                }
+                boolean deprecatedMode = controller.isDeprecatedMode();
+                boolean deferScale = controllerName != null && controllerName.startsWith("player.pre_parallel_");
+                if (deferScale) {
+                    this.deferredScaleControllers.add(controller);
+                }
+                controller.forEachTransform(provider -> {
+                    BoneTopLevelSnapshot snapshot = ((BoneTransformProvider) provider).getBoneTarget();
+                    if (!snapshot.isCurrentlyRunningAnimation) {
+                        snapshot.isCurrentlyRunningAnimation = true;
+                        this.modelRendererList.add(snapshot);
                     }
-                    snapshot.mostRecentResetRotationTick = seekTime;
-                    if (deprecatedMode) {
-                        vector3f.add(value);
-                        snapshot.rotation.set(vector3f);
-                    } else {
-                        value.applyRotationBlendTo(snapshot.rotation, ((BoneTransformProvider) provider).getBoneTarget().bone.getInitialRotation());
-                        vector3f.set(snapshot.rotation);
-                    }
-                });
-                ((BoneTransformProvider) provider).getPosition(evaluator).ifPresent(value2 -> {
-                    if (!snapshot.isCurrentlyRunningPositionAnimation) {
-                        snapshot.isCurrentlyRunningPositionAnimation = true;
-                        snapshot.position.set(0.0f, 0.0f, 0.0f);
-                    }
-                    snapshot.mostRecentResetPositionTick = seekTime;
-                    value2.applyLinearBlendTo(snapshot.position);
-                });
-                if (!deferScale) {
-                    ((BoneTransformProvider) provider).getScale(evaluator).ifPresent(value3 -> {
-                        if (!snapshot.isCurrentlyRunningScaleAnimation) {
-                            snapshot.isCurrentlyRunningScaleAnimation = true;
-                            snapshot.scale.set(1.0f, 1.0f, 1.0f);
+                    ((BoneTransformProvider) provider).getRotation(evaluator).ifPresent(value -> {
+                        Vector3f vector3f = snapshot.currentValue;
+                        if (!snapshot.isCurrentlyRunningRotationAnimation) {
+                            snapshot.isCurrentlyRunningRotationAnimation = true;
+                            snapshot.rotation.set(0.0f, 0.0f, 0.0f);
                         }
-                        snapshot.mostRecentResetScaleTick = seekTime;
-                        value3.applyLinearBlendTo(snapshot.scale);
+                        snapshot.mostRecentResetRotationTick = seekTime;
+                        if (deprecatedMode) {
+                            vector3f.add(value);
+                            snapshot.rotation.set(vector3f);
+                        } else {
+                            value.applyRotationBlendTo(snapshot.rotation, ((BoneTransformProvider) provider).getBoneTarget().bone.getInitialRotation());
+                            vector3f.set(snapshot.rotation);
+                        }
                     });
-                }
-            });
-            boneTransformCount++;
-        }
-        // 兜底：若模型没有 parallel 控制器，则循环结束后再应用（保证开关仍然生效）
-        if (!scaleFlushed) {
-            flushDeferredScale(evaluator, seekTime);
+                    ((BoneTransformProvider) provider).getPosition(evaluator).ifPresent(value2 -> {
+                        if (!snapshot.isCurrentlyRunningPositionAnimation) {
+                            snapshot.isCurrentlyRunningPositionAnimation = true;
+                            snapshot.position.set(0.0f, 0.0f, 0.0f);
+                        }
+                        snapshot.mostRecentResetPositionTick = seekTime;
+                        value2.applyLinearBlendTo(snapshot.position);
+                    });
+                    if (!deferScale) {
+                        ((BoneTransformProvider) provider).getScale(evaluator).ifPresent(value3 -> {
+                            if (!snapshot.isCurrentlyRunningScaleAnimation) {
+                                snapshot.isCurrentlyRunningScaleAnimation = true;
+                                snapshot.scale.set(1.0f, 1.0f, 1.0f);
+                            }
+                            snapshot.mostRecentResetScaleTick = seekTime;
+                            value3.applyLinearBlendTo(snapshot.scale);
+                        });
+                    }
+                });
+                boneTransformCount++;
+            }
+            // 兜底：若模型没有 parallel 控制器，则循环结束后再应用（保证开关仍然生效）
+            if (!scaleFlushed) {
+                flushDeferredScale(evaluator, seekTime);
+            }
+        } finally {
+            this.deferredScaleControllers.clear();
         }
         this.needsInit = false;
         if (z) {

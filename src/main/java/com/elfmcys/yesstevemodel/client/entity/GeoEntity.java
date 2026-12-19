@@ -26,6 +26,7 @@ import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.Future;
+import java.util.concurrent.RejectedExecutionException;
 
 public abstract class GeoEntity<T extends Entity> extends AnimatableEntity<T> {
     private String modelId;
@@ -241,17 +242,25 @@ public abstract class GeoEntity<T extends Entity> extends AnimatableEntity<T> {
     }
 
     public void submitAsyncUpdate(float partialTick) {
+        if (this.modelFuture != null) {
+            return;
+        }
         UnsafeUtil.getUnsafe().storeFence();
-        this.modelFuture = YSMThreadPool.submitCallable(() -> {
-            try {
-                AnimationEvent<?> event = super.processAnimationImpl(partialTick, true);
-                UnsafeUtil.getUnsafe().storeFence();
-                return event;
-            } catch (Throwable th) {
-                UnsafeUtil.getUnsafe().storeFence();
-                throw th;
-            }
-        });
+        try {
+            this.modelFuture = YSMThreadPool.submitCallable(() -> {
+                try {
+                    AnimationEvent<?> event = super.processAnimationImpl(partialTick, true);
+                    UnsafeUtil.getUnsafe().storeFence();
+                    return event;
+                } catch (Throwable th) {
+                    UnsafeUtil.getUnsafe().storeFence();
+                    throw th;
+                }
+            });
+        } catch (RejectedExecutionException e) {
+            // Render synchronously if the worker pool is shut down.
+            this.modelFuture = null;
+        }
     }
 
     @Override

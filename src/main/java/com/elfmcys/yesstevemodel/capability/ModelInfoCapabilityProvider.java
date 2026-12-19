@@ -4,12 +4,13 @@ import com.elfmcys.yesstevemodel.YesSteveModel;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.entity.Entity;
+import net.neoforged.neoforge.attachment.AttachmentType;
 import net.neoforged.neoforge.capabilities.EntityCapability;
 import net.neoforged.neoforge.capabilities.ICapabilityProvider;
-import org.jetbrains.annotations.Nullable;
+import net.neoforged.neoforge.registries.DeferredRegister;
+import net.neoforged.neoforge.registries.NeoForgeRegistries;
 
-import java.util.UUID;
-import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Supplier;
 
 public final class ModelInfoCapabilityProvider implements ICapabilityProvider<Entity, Void, ModelInfoCapability> {
 
@@ -18,14 +19,18 @@ public final class ModelInfoCapabilityProvider implements ICapabilityProvider<En
 
     public static final ModelInfoCapabilityProvider INSTANCE = new ModelInfoCapabilityProvider();
 
-    private final ConcurrentHashMap<UUID, ModelInfoCapability> cache = new ConcurrentHashMap<>();
+    public static final DeferredRegister<AttachmentType<?>> ATTACHMENTS =
+            DeferredRegister.create(NeoForgeRegistries.Keys.ATTACHMENT_TYPES, YesSteveModel.MOD_ID);
+
+    // The attachment tracks the entity lifetime. The existing player NBT key handles persistence.
+    private static final Supplier<AttachmentType<ModelInfoCapability>> MODEL_INFO_DATA =
+            ATTACHMENTS.register("model_info", () -> AttachmentType.builder(ModelInfoCapability::new).build());
 
     private ModelInfoCapabilityProvider() {}
 
     @Override
-    @Nullable
     public ModelInfoCapability getCapability(Entity entity, Void context) {
-        return cache.computeIfAbsent(entity.getUUID(), uuid -> new ModelInfoCapability());
+        return entity.getData(MODEL_INFO_DATA.get());
     }
 
     public CompoundTag serializeNBT(Entity entity) {

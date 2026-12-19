@@ -1,5 +1,6 @@
 package com.elfmcys.yesstevemodel;
 
+import com.elfmcys.yesstevemodel.capability.ModelInfoCapabilityProvider;
 import com.elfmcys.yesstevemodel.config.GeneralConfig;
 import com.elfmcys.yesstevemodel.config.ModSoundEvents;
 import com.elfmcys.yesstevemodel.config.ServerConfig;
@@ -37,6 +38,7 @@ public class YesSteveModel {
     public static final Gson GSON = new GsonBuilder().disableHtmlEscaping().setPrettyPrinting().create();
 
     public YesSteveModel(IEventBus modEventBus, ModContainer modContainer) throws IOException {
+        ModelInfoCapabilityProvider.ATTACHMENTS.register(modEventBus);
         NativeLibLoader.init();
         if (!NativeLibLoader.isAvailable()) {
             LOGGER.error(getErrorMessage());

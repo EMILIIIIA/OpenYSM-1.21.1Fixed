@@ -11,14 +11,19 @@ public final class YSMThreadPool {
         thread.setPriority(5);
         thread.setDaemon(true);
         return thread;
-    }, new ThreadPoolExecutor.DiscardPolicy());
+    }, (task, executor) -> {
+        if (executor.isShutdown()) {
+            throw new RejectedExecutionException("YSM worker pool is shut down");
+        }
+        task.run();
+    });
 
     private static final ThreadPoolExecutor SYNC_EXECUTOR = new ThreadPoolExecutor(1, 1, 30, TimeUnit.SECONDS, new LinkedBlockingQueue<>(128), runnable -> {
         Thread thread = new Thread(runnable, "YSM Sync");
         thread.setPriority(7);
         thread.setDaemon(true);
         return thread;
-    }, new ThreadPoolExecutor.DiscardPolicy());
+    }, new ThreadPoolExecutor.AbortPolicy());
 
     public static Future<?> submit(Runnable runnable) {
         return EXECUTOR.submit(runnable);
@@ -36,12 +41,4 @@ public final class YSMThreadPool {
         return EXECUTOR.getQueue().size();
     }
 
-    public static boolean awaitTermination(int i) {
-        try {
-            Thread.sleep(i);
-            return true;
-        } catch (InterruptedException e) {
-            return false;
-        }
-    }
 }

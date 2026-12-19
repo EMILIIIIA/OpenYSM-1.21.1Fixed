@@ -42,9 +42,9 @@ public class ServerConfig {
         builder.comment("Example: [\"default\", \"misc_3_default_boy\", \"misc_1_alex\", \"misc_2_steve\", \"wine_fox_1_taisho_maid\", \"wine_fox_7_jk\"]");
         CLIENT_NOT_DISPLAY_MODELS = builder.define("ClientNotDisplayModels", Lists.newArrayList());
         builder.push("server_scheduler");
-        builder.comment("Concurrent level for processing models. Value 0 means AUTO.");
+        builder.comment("Maximum number of concurrent model downloads. Value 0 means AUTO.");
         THREAD_COUNT = builder.defineInRange("ThreadCount", 0, 0, Math.max(2, Runtime.getRuntime().availableProcessors() - 1));
-        builder.comment("Bandwidth limitation during distributing models to players.(In Mbps)");
+        builder.comment("Shared model download bandwidth limit on dedicated servers (in Mbps).");
         BANDWIDTH_LIMIT = builder.defineInRange("BandwidthLimit", 5, 1, 999);
         builder.comment("Timeout for players to respond to synchronization. Value not greater than 10 means AUTO.(In seconds)");
         PLAYER_SYNC_TIMEOUT = builder.defineInRange("PlayerSyncTimeout", 0, 0, 120);

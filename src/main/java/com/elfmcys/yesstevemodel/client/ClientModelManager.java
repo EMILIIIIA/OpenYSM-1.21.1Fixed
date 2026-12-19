@@ -52,7 +52,10 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 
 public class ClientModelManager {
+    private static final int PREPARING_CATALOG = 4;
     private static int syncStep = 1;
+    private static Future<?> catalogScan;
+    private static long catalogGeneration;
     private static byte[] key1;
     private static byte[] lastKey;
     private static byte[] serverKey;
@@ -60,6 +63,8 @@ public class ClientModelManager {
     private static String currentCacheFolderName;
     private final static AtomicInteger pendingModelsCount = new AtomicInteger(0);
 
+    private static final int MAX_MODEL_DOWNLOAD_BYTES = 128 * 1024 * 1024;
+    // The client thread owns downloads, including session reset.
     private static final Map<UUID, CachedPayload> pendingDownloads = new HashMap<>();
     private static volatile Map<String, CatalogModel> modelCatalog = Map.of();
     private static Map<String, CatalogModel> localCatalog = Map.of();
@@ -154,10 +159,6 @@ public class ClientModelManager {
     }
 
     private static void processServerData(ByteBuffer data) {
-        if (data == null) {
-            resetClientState();
-            return;
-        }
         try {
             if (!data.hasRemaining() && data.position() > 0) {
                 data.flip();
@@ -179,9 +180,7 @@ public class ClientModelManager {
             } else if (syncStep == 2) {
                 decrypted = YsmCrypt.decrypt(packetBytes, lastKey);
                 if (decrypted != null) {
-                    try (YSMByteBuf buf = new YSMByteBuf(Unpooled.wrappedBuffer(decrypted))) {
-                        handlePacket03(buf);
-                    }
+                    prepareCatalog(decrypted);
                 }
             } else if (syncStep == 3) {
                 decrypted = YsmCrypt.decrypt(packetBytes, key1);
@@ -223,6 +222,8 @@ public class ClientModelManager {
     private record ModelHash(long hash1, long hash2) {
     }
 
+    private static final ExecutorService catalogExecutor = Executors.newSingleThreadExecutor(
+            task -> daemonThread(task, "YSM-Cache-Scan"));
     private static final ThreadPoolExecutor cacheWriteExecutor = new ThreadPoolExecutor(1, 1, 0L, TimeUnit.MILLISECONDS,
             new LinkedBlockingQueue<>(), task -> daemonThread(task, "YSM-Cache-Writer"));
     private static final ThreadPoolExecutor modelLoadExecutor = new ThreadPoolExecutor(1, 1, 0L, TimeUnit.MILLISECONDS,
@@ -236,29 +237,65 @@ public class ClientModelManager {
 
     private static volatile String localPlayerModelId;
 
-    private static void handlePacket03(YSMByteBuf buf) throws Exception {
-        buf.skipGarbageHeader();
-        int type = buf.readVarInt(); // expect 3
-        long folderHash = buf.readVarLong();
-        currentCacheFolderName = Long.toHexString(folderHash);
+    private record PreparedCatalog(String folder, byte[] serverKey, byte[] clientKey,
+                                   Map<String, CatalogModel> models, Map<UUID, CachedPayload> downloads,
+                                   List<ModelHash> requests, ModelPackData[] packs) {}
 
-        serverKey = new byte[56];
+    private static void prepareCatalog(byte[] data) {
+        Connection connection = serverConnection;
+        long generation = ++catalogGeneration;
+        syncStep = PREPARING_CATALOG;
+        catalogScan = catalogExecutor.submit(() -> {
+            try (YSMByteBuf buf = new YSMByteBuf(Unpooled.wrappedBuffer(data))) {
+                PreparedCatalog catalog = readCatalog(buf);
+                Minecraft.getInstance().execute(() -> {
+                    if (generation != catalogGeneration || connection != serverConnection
+                            || !connection.isConnected()) return;
+                    catalogScan = null;
+                    try {
+                        installPreparedCatalog(catalog);
+                    } catch (Exception e) {
+                        syncStep = 1;
+                        YesSteveModel.LOGGER.error("[YSM] Failed to apply model catalog", e);
+                        onSyncError(Component.literal("YSM could not apply the server model catalog."));
+                    }
+                });
+            } catch (Exception e) {
+                if (Thread.currentThread().isInterrupted()) return;
+                Minecraft.getInstance().execute(() -> {
+                    if (generation != catalogGeneration || connection != serverConnection) return;
+                    catalogScan = null;
+                    syncStep = 1;
+                    YesSteveModel.LOGGER.error("[YSM] Failed to prepare model catalog", e);
+                    onSyncError(Component.literal("YSM could not load the server model catalog."));
+                });
+            }
+        });
+    }
+
+    private static PreparedCatalog readCatalog(YSMByteBuf buf) throws Exception {
+        buf.skipGarbageHeader();
+        if (buf.readVarInt() != 3) throw new IOException("Invalid model catalog packet");
+        String folder = Long.toHexString(buf.readVarLong());
+
+        byte[] serverKey = new byte[56];
         buf.getRawBuf().readBytes(serverKey);
 
-        clientKey = new byte[56];
+        byte[] clientKey = new byte[56];
         buf.getRawBuf().readBytes(clientKey);
 
-        File cacheDir = ServerModelManager.CACHE_CLIENT.resolve(currentCacheFolderName).toFile();
+        File cacheDir = ServerModelManager.CACHE_CLIENT.resolve(folder).toFile();
         if (!cacheDir.exists()) cacheDir.mkdirs();
 
         Map<UUID, File> localCacheMap = YSMClientCache.buildCacheIndex(cacheDir, clientKey);
         List<ModelHash> modelsToRequest = new ArrayList<>();
         Map<UUID, CachedPayload> distinctPayloads = new HashMap<>();
         Map<String, CatalogModel> newCatalog = new LinkedHashMap<>();
-        pendingDownloads.clear();
+        Map<UUID, CachedPayload> downloads = new HashMap<>();
 
         int modelCount = buf.readVarInt();
         for (int i = 0; i < modelCount; i++) {
+            if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
             long hash1 = buf.readVarLong();
             long hash2 = buf.readVarLong();
             UUID uuid = new UUID(hash1, hash2);
@@ -276,7 +313,7 @@ public class ClientModelManager {
                 payload = new CachedPayload(file, clientKey, validCache);
                 distinctPayloads.put(uuid, payload);
                 if (!validCache) {
-                    pendingDownloads.put(uuid, payload);
+                    downloads.put(uuid, payload);
                     modelsToRequest.add(new ModelHash(hash1, hash2));
                 }
             }
@@ -324,7 +361,19 @@ public class ClientModelManager {
             parsedPacks.add(new ModelPackData(folderPath, folderName, folderDesc, iconTexture, languageData));
         }
 
-        ModelPackData[] packs = parsedPacks.toArray(new ModelPackData[0]);
+        return new PreparedCatalog(folder, serverKey, clientKey, newCatalog, downloads, modelsToRequest,
+                parsedPacks.toArray(ModelPackData[]::new));
+    }
+
+    private static void installPreparedCatalog(PreparedCatalog catalog) throws Exception {
+        currentCacheFolderName = catalog.folder();
+        serverKey = catalog.serverKey();
+        clientKey = catalog.clientKey();
+        pendingDownloads.clear();
+        pendingDownloads.putAll(catalog.downloads());
+        List<ModelHash> modelsToRequest = catalog.requests();
+        Map<String, CatalogModel> newCatalog = catalog.models();
+        ModelPackData[] packs = catalog.packs();
         if (Minecraft.getInstance().isLocalServer()) {
             localCatalog = copyCatalog(newCatalog);
             localPacks = packs;
@@ -336,7 +385,7 @@ public class ClientModelManager {
             onSyncProgress(modelsToRequest.size());
         }
         YesSteveModel.LOGGER.info("[YSM] Registered {} models ({} cache misses); model decoding is on demand.",
-                modelCount, modelsToRequest.size());
+                newCatalog.size(), modelsToRequest.size());
 
         int garbageLen = 16 + SECURE_RANDOM.nextInt(48);
         byte[] garbage = new byte[garbageLen];
@@ -377,10 +426,18 @@ public class ClientModelManager {
         int totalSize = buf.readVarInt();
         int chunkOffset = buf.readVarInt();
         int chunkLength = buf.readVarInt();
-        if (totalSize <= 0 || chunkLength < 0 || chunkOffset != payload.bytesReceived
-                || chunkOffset > totalSize || chunkLength > totalSize - chunkOffset
+        if (totalSize <= 0 || totalSize > MAX_MODEL_DOWNLOAD_BYTES || chunkLength <= 0
+                || chunkOffset != payload.bytesReceived || chunkOffset > totalSize
+                || chunkLength > totalSize - chunkOffset || chunkLength > buf.getRawBuf().readableBytes()
                 || (payload.incoming != null && payload.incoming.length != totalSize)) {
-            throw new IllegalArgumentException("Invalid model chunk for " + uuid);
+            Connection connection = serverConnection;
+            YesSteveModel.LOGGER.warn("[YSM] Rejected model chunk {} (size={}, offset={}, length={})",
+                    uuid, totalSize, chunkOffset, chunkLength);
+            resetSync();
+            if (connection != null) {
+                connection.disconnect(Component.literal("YSM received an invalid or oversized model download."));
+            }
+            return;
         }
         if (payload.incoming == null) {
             payload.incoming = new byte[totalSize];
@@ -457,6 +514,11 @@ public class ClientModelManager {
     }
 
     private static void resetClientState() {
+        catalogGeneration++;
+        if (catalogScan != null) {
+            catalogScan.cancel(true);
+            catalogScan = null;
+        }
         syncStep = 1;
         key1 = null;
         lastKey = null;
@@ -565,8 +627,8 @@ public class ClientModelManager {
     }
 
     public static void resetSync() {
-        processServerData(null);
         Minecraft.getInstance().execute(() -> {
+            resetClientState();
             syncState.setState(SyncState.WAITING);
         });
     }
@@ -704,6 +766,11 @@ public class ClientModelManager {
 
     public static void requestModel(@Nullable String modelId) {
         if (modelId == null || "default".equals(modelId)) return;
+        Minecraft minecraft = Minecraft.getInstance();
+        if (!minecraft.isSameThread()) {
+            minecraft.execute(() -> requestModel(modelId));
+            return;
+        }
         CatalogModel entry = modelCatalog.get(modelId);
         if (entry == null) return;
         long now = System.nanoTime();
@@ -712,14 +779,14 @@ public class ClientModelManager {
                 || (entry.retryAt != 0 && now - entry.retryAt < 0)) return;
 
         entry.loading = true;
-        if (modelLoadExecutor.getQueue().remainingCapacity() == 0) {
+        try {
+            // Model assembly inherits animations from the built-in default model.
+            runPendingModelCallback();
+            modelLoadExecutor.execute(() -> loadRequestedModel(modelId, entry));
+        } catch (RejectedExecutionException e) {
             entry.loading = false;
-            entry.retryAt = now + RETRY_DELAY;
-            return;
+            entry.retryAt = System.nanoTime() + RETRY_DELAY;
         }
-        // Model assembly inherits animations from the built-in default model.
-        runPendingModelCallback();
-        modelLoadExecutor.execute(() -> loadRequestedModel(modelId, entry));
     }
 
     private static void loadRequestedModel(String modelId, CatalogModel entry) {
