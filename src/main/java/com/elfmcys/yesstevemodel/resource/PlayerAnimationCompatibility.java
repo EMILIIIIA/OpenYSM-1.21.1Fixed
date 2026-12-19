@@ -37,7 +37,9 @@ final class PlayerAnimationCompatibility {
         } else {
             RawAnimationFile main = player.animationFiles.get("main");
             if (main != null) {
-                completeTacRun(main.animations.get("run"), file.animations.get("tac:run"), parents, overrides);
+                for (String gait : List.of("walk", "run")) {
+                    completeTacGait(main.animations.get(gait), file.animations.get("tac:" + gait), parents, overrides);
+                }
             }
         }
         return overrides;
@@ -78,7 +80,7 @@ final class PlayerAnimationCompatibility {
                 && Arrays.stream(frame.postData).allMatch(Number.class::isInstance);
     }
 
-    private static void completeTacRun(RawAnimation run, RawAnimation tacRun, Map<String, String> parents,
+    private static void completeTacGait(RawAnimation run, RawAnimation tacRun, Map<String, String> parents,
                                        Map<String, List<RawBoneAnimation>> overrides) {
         if (run == null || tacRun == null || run.length != tacRun.length || run.loopMode != tacRun.loopMode) return;
 

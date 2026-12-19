@@ -1,6 +1,7 @@
 package com.elfmcys.yesstevemodel.client.model;
 
 import com.elfmcys.yesstevemodel.client.ClientModelInfo;
+import com.elfmcys.yesstevemodel.client.compat.gun.tacz.TaczProneAnimations;
 import com.elfmcys.yesstevemodel.client.texture.OuterFileTexture;
 import com.elfmcys.yesstevemodel.client.animation.condition.ConditionManager;
 import com.elfmcys.yesstevemodel.geckolib3.core.builder.Animation;
@@ -79,9 +80,9 @@ public class ModelAssemblyFactory {
             ObjectIterator<Map.Entry<String, Animation>> it = primaryAssembly.getAnimationBundle().getMainAnimations().entrySet().iterator();
             while (it.hasNext()) {
                 Map.Entry<String, Animation> entry = it.next();
-                object2ReferenceOpenHashMap.computeIfAbsent(entry.getKey(), obj -> {
-                    return entry.getValue();
-                });
+                if (!TaczProneAnimations.isVariant(entry.getKey())) {
+                    object2ReferenceOpenHashMap.putIfAbsent(entry.getKey(), entry.getValue());
+                }
             }
             ObjectIterator<Map.Entry<String, Animation>> it2 = primaryAssembly.getAnimationBundle().getArmAnimations().entrySet().iterator();
             while (it2.hasNext()) {
@@ -91,6 +92,7 @@ public class ModelAssemblyFactory {
                 });
             }
         }
+        TaczProneAnimations.prepare(mainModel, object2ReferenceOpenHashMap);
         ConditionManager conditionManager = new ConditionManager();
         ObjectSet<String> objectSetKeySet = object2ReferenceOpenHashMap.keySet();
         Objects.requireNonNull(conditionManager);

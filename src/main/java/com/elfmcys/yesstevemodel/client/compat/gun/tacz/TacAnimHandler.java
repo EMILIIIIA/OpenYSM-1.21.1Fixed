@@ -96,6 +96,9 @@ public class TacAnimHandler {
                 && shouldKeepModelRun(animatable.getAnimation(animation), tacAnimation))) {
             return setAnimationAndContinue(event, animation, loopType);
         }
+        if ("climb".equals(animation) || "climbing".equals(animation)) {
+            return playProneAnimation(event, tacName, loopType, true);
+        }
         return setAnimationAndContinue(event, tacName, loopType);
     }
 
@@ -126,11 +129,10 @@ public class TacAnimHandler {
         String type = commonGunIndex.get().getType();
         LivingEntity livingEntity = ((LivingAnimatable<?>) event.getAnimatable()).getEntity();
         IGunOperator iGunOperatorFromLivingEntity = IGunOperator.fromLivingEntity(livingEntity);
-        if (!livingEntity.isSwimming() && livingEntity.getPose() == Pose.SWIMMING) {
-            if (Math.abs(event.getLimbSwingAmount()) > 0.05d) {
-                return playGunAnimation(event, type, "tac:climb:");
-            }
-            return playGunAnimation(event, type, "tac:climbing:");
+        if (isProne(livingEntity)) {
+            String prefix = isCrawling(event) ? "tac:climb:" : "tac:climbing:";
+            String name = resolveGunAnimation(event, type, prefix);
+            return playProneAnimation(event, name, ILoopType.EDefaultLoopTypes.LOOP, true);
         }
         if (iGunOperatorFromLivingEntity.getSynAimingProgress() > 0.0f) {
             return playGunAnimation(event, type, "tac:aim:");
@@ -161,23 +163,45 @@ public class TacAnimHandler {
             playLoopAnimation(event, "empty");
         }
         event.getAnimatable().setExtraRenderFlag(false);
+        boolean prone = isProne(livingEntity);
+        ILoopType once = ILoopType.EDefaultLoopTypes.PLAY_ONCE;
         if (gunOperator.getSynReloadState().getCountDown() > 0.0f) {
-            return playGunAnimationWithMode(event, type, "tac:reload:", ILoopType.EDefaultLoopTypes.PLAY_ONCE);
+            String name = resolveGunAnimation(event, type, "tac:reload:");
+            return prone ? playProneAnimation(event, name, once, false) : setAnimationAndContinue(event, name, once);
         }
-        if (gunOperator.getSynMeleeCoolDown() > 0) {
-            return playGunAnimationWithMode(event, type, "tac:melee:", ILoopType.EDefaultLoopTypes.PLAY_ONCE);
+        if (gunOperator.getSynMeleeCoolDown() > 0.0f) {
+            String name = resolveGunAnimation(event, type, "tac:melee:");
+            return prone ? playProneAnimation(event, name, once, false) : setAnimationAndContinue(event, name, once);
         }
         if (synShootCoolDown > 0) {
-            float synAimingProgress = gunOperator.getSynAimingProgress();
-            if (!livingEntity.isSwimming() && livingEntity.getPose() == Pose.SWIMMING && ((double) Math.abs(event.getLimbSwingAmount())) <= 0.05d) {
-                return playGunAnimationWithMode(event, type, "tac:climbing:fire:", ILoopType.EDefaultLoopTypes.PLAY_ONCE);
+            if (prone) {
+                String prefix = isCrawling(event) ? "tac:climb:fire:" : "tac:climbing:fire:";
+                String proneFire = resolveGunAnimation(event, type, prefix);
+                if (event.getAnimatable().getAnimation(proneFire) != null) {
+                    return playProneAnimation(event, proneFire, once, true);
+                }
             }
-            if (synAimingProgress > 0.0f) {
-                return playGunAnimationWithMode(event, type, "tac:aim:fire:", ILoopType.EDefaultLoopTypes.PLAY_ONCE);
-            }
-            return playGunAnimationWithMode(event, type, "tac:hold:fire:", ILoopType.EDefaultLoopTypes.PLAY_ONCE);
+            String prefix = gunOperator.getSynAimingProgress() > 0.0f ? "tac:aim:fire:" : "tac:hold:fire:";
+            String name = resolveGunAnimation(event, type, prefix);
+            return prone ? playProneAnimation(event, name, once, false) : setAnimationAndContinue(event, name, once);
         }
         return PlayState.CONTINUE;
+    }
+
+    private static boolean isProne(LivingEntity entity) {
+        return !entity.isSwimming() && entity.getPose() == Pose.SWIMMING;
+    }
+
+    private static boolean isCrawling(AnimationEvent<?> event) {
+        return Math.abs(event.getLimbSwingAmount()) > 0.05d;
+    }
+
+    private static PlayState playProneAnimation(AnimationEvent<?> event, String name, ILoopType loop, boolean useOriginal) {
+        String variant = TaczProneAnimations.variantName(name);
+        if (event.getAnimatable().getAnimation(variant) != null) {
+            return setAnimationAndContinue(event, variant, loop);
+        }
+        return useOriginal ? setAnimationAndContinue(event, name, loop) : PlayState.STOP;
     }
 
     public static void handleTaczSound(LivingEntity entity) {
@@ -207,21 +231,22 @@ public class TacAnimHandler {
     }
 
     @NotNull
-    private static PlayState playGunAnimationWithMode(AnimationEvent<? extends LivingAnimatable<?>> event, String str, String str2, ILoopType loopType) {
-        ConditionTAC tac = event.getAnimatable().getModelConfig().getTAC();
+    private static PlayState playGunAnimationWithMode(AnimationEvent<? extends LivingAnimatable<?>> event,
+                                                      String type, String prefix, ILoopType loopType) {
+        return setAnimationAndContinue(event, resolveGunAnimation(event, type, prefix), loopType);
+    }
+
+    private static String resolveGunAnimation(AnimationEvent<? extends LivingAnimatable<?>> event,
+                                              String type, String prefix) {
+        var animatable = event.getAnimatable();
+        ConditionTAC tac = animatable.getModelConfig().getTAC();
         if (tac != null) {
-            String str3 = tac.doTest(((LivingEntity) ((LivingAnimatable) event.getAnimatable()).getEntity()).getMainHandItem(), str2);
-            if (StringUtils.isNoneBlank(str3)) {
-                return setAnimationAndContinue(event, str3, loopType);
-            }
+            String custom = tac.doTest(animatable.getEntity().getMainHandItem(), prefix);
+            if (StringUtils.isNotBlank(custom) && animatable.getAnimation(custom) != null) return custom;
         }
-        if (isGunType(str, GunTabType.PISTOL)) {
-            return setAnimationAndContinue(event, str2 + "pistol", loopType);
-        }
-        if (isGunType(str, GunTabType.RPG)) {
-            return setAnimationAndContinue(event, str2 + "rpg", loopType);
-        }
-        return setAnimationAndContinue(event, str2 + "rifle", loopType);
+        if (isGunType(type, GunTabType.PISTOL)) return prefix + "pistol";
+        if (isGunType(type, GunTabType.RPG)) return prefix + "rpg";
+        return prefix + "rifle";
     }
 
     @NotNull
