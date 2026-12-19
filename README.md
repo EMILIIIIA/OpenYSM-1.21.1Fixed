@@ -12,7 +12,7 @@ Minecraft **1.21.1 / NeoForge** 上的 YesSteveModel（YSM）客户端与服务�
 | Minecraft | 1.21.1 |
 | NeoForge | 21.1.265+（loader 4.0.45 已验证） |
 | 模组版本 | 2.6.5 |
-| 修复版标签 | `v2.6.5-1.21.1-fix4` |
+| 修复版标签 | `v2.6.5-1.21.1-fix6` |
 | modId | `yes_steve_model` |
 | 构建 JDK | 21 |
 
@@ -34,6 +34,13 @@ Minecraft **1.21.1 / NeoForge** 上的 YesSteveModel（YSM）客户端与服务�
 ## 这一版修了什么
 
 完整记录见 [CHANGELOG.md](CHANGELOG.md)。
+
+### fix6 · 动画、模型兼容和同步稳定性
+
+- 修复宵宫的默认贴图和 `xtllxpf` 的右手挂点，保留三月七挥剑时的握持姿势。
+- 补齐部分模型的 TaCZ 步行、疾跑裙摆轨道和趴姿长发轨道。趴姿借用站姿动作时保留身体姿态。
+- 缓存校验和模型重载移到后台。服务端使用分块读取、Netty 出站背压和有限发送等待。
+- 专用服务端的所有模型下载共享 `BandwidthLimit`（默认 5 Mbps），`ThreadCount` 控制并发下载数。
 
 ### fix5 · 光影下的模型影子
 
