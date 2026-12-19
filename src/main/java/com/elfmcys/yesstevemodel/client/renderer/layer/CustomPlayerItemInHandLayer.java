@@ -4,6 +4,7 @@ import com.elfmcys.yesstevemodel.client.compat.slashblade.SlashBladeRenderer;
 import com.elfmcys.yesstevemodel.client.compat.slashblade.SlashBladeCompat;
 import com.elfmcys.yesstevemodel.client.compat.gun.swarfare.SWarfareCompat;
 import com.elfmcys.yesstevemodel.client.entity.CustomPlayerEntity;
+import com.elfmcys.yesstevemodel.geckolib3.core.processor.IBone;
 import com.elfmcys.yesstevemodel.geckolib3.geo.GeoLayerRenderer;
 import com.elfmcys.yesstevemodel.geckolib3.geo.animated.AnimatedGeoModel;
 import com.elfmcys.yesstevemodel.client.compat.gun.tacz.TacCompat;
@@ -16,6 +17,8 @@ import net.minecraft.world.entity.HumanoidArm;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.item.ItemDisplayContext;
 import net.minecraft.world.item.ItemStack;
+
+import java.util.List;
 
 public class CustomPlayerItemInHandLayer extends GeoLayerRenderer<CustomPlayerEntity> {
 
@@ -83,7 +86,7 @@ public class CustomPlayerItemInHandLayer extends GeoLayerRenderer<CustomPlayerEn
             poseStack.popPose();
             (isLeftHand ? model.rightHandChain() : model.leftHandChains()).forEach(list -> {
                 poseStack.pushPose();
-                if (!RenderUtils.prepMatrixForLocator(poseStack, list)) {
+                if (!prepareVisibleItemLocator(poseStack, list)) {
                     poseStack.translate(0.0d, -0.0625d, -0.1d);
                     poseStack.mulPose(com.mojang.math.Axis.XP.rotationDegrees(-90.0f));
                     if (SWarfareCompat.isGunItem(itemStack)) {
@@ -97,9 +100,15 @@ public class CustomPlayerItemInHandLayer extends GeoLayerRenderer<CustomPlayerEn
     }
 
     public boolean applyItemBoneTransform(HumanoidArm humanoidArm, PoseStack poseStack, AnimatedGeoModel model) {
-        if (humanoidArm == HumanoidArm.LEFT) {
-            return RenderUtils.prepMatrixForLocator(poseStack, model.leftHandBones());
-        }
-        return RenderUtils.prepMatrixForLocator(poseStack, model.rightHandBones());
+        return prepareVisibleItemLocator(poseStack, humanoidArm == HumanoidArm.LEFT
+                ? model.leftHandBones() : model.rightHandBones());
+    }
+
+    private static boolean prepareVisibleItemLocator(PoseStack poseStack, List<? extends IBone> chain) {
+        if (chain.isEmpty()) return true;
+        // A zero-scaled locator hides the Minecraft item when the model supplies its own mesh.
+        var locator = chain.getLast();
+        return (locator.getScaleX() == 0.0f && locator.getScaleY() == 0.0f && locator.getScaleZ() == 0.0f)
+                || RenderUtils.prepMatrixForLocator(poseStack, chain);
     }
 }

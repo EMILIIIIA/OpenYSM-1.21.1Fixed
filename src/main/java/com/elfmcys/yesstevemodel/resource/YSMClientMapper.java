@@ -290,7 +290,9 @@ public class YSMClientMapper {
 
         Map<String, AnimationFile> animations = new LinkedHashMap<>();
         for (Map.Entry<String, RawYsmModel.RawAnimationFile> entry : raw.mainEntity.animationFiles.entrySet()) {
-            animations.put(entry.getKey(), new AnimationFile(buildAnimations(entry.getValue(), raw.properties.mergeMultilineExpr)));
+            var trackOverrides = PlayerAnimationCompatibility.trackOverrides(raw.mainEntity, entry.getKey());
+            animations.put(entry.getKey(), new AnimationFile(
+                    buildAnimations(entry.getValue(), raw.properties.mergeMultilineExpr, trackOverrides)));
         }
 
         List<AnimationControllerFile> controllersList = new ArrayList<>();
@@ -440,6 +442,11 @@ public class YSMClientMapper {
     }
 
     private static Map<String, Animation> buildAnimations(RawYsmModel.RawAnimationFile animFile, boolean mergeMultilineExpr) {
+        return buildAnimations(animFile, mergeMultilineExpr, Map.of());
+    }
+
+    private static Map<String, Animation> buildAnimations(RawYsmModel.RawAnimationFile animFile, boolean mergeMultilineExpr,
+                                                           Map<String, List<RawYsmModel.RawBoneAnimation>> trackOverrides) {
         Map<String, Animation> result = new LinkedHashMap<>();
         for (RawYsmModel.RawAnimation ra : animFile.animations.values()) {
             ILoopType loopMode = ILoopType.EDefaultLoopTypes.PLAY_ONCE;
@@ -447,7 +454,7 @@ public class YSMClientMapper {
             else if (ra.loopMode == 3) loopMode = ILoopType.EDefaultLoopTypes.HOLD_ON_LAST_FRAME;
 
             List<BoneAnimation> boneAnims = new ArrayList<>();
-            for (RawYsmModel.RawBoneAnimation rba : ra.boneAnimations) {
+            for (RawYsmModel.RawBoneAnimation rba : trackOverrides.getOrDefault(ra.name, ra.boneAnimations)) {
 //                if (rba.boneName.equals("gun")) {
 //                    "".hashCode();
 //                }

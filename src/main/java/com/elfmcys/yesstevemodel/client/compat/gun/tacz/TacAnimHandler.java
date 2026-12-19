@@ -1,10 +1,13 @@
 package com.elfmcys.yesstevemodel.client.compat.gun.tacz;
 
 import com.elfmcys.yesstevemodel.client.compat.gun.tacz.event.GunFireReloadEvent;
+import com.elfmcys.yesstevemodel.client.entity.CustomPlayerEntity;
 import com.elfmcys.yesstevemodel.client.entity.LivingAnimatable;
 import com.elfmcys.yesstevemodel.geckolib3.geo.animated.AnimatedGeoModel;
 import com.elfmcys.yesstevemodel.geckolib3.core.AnimatableEntity;
+import com.elfmcys.yesstevemodel.geckolib3.core.builder.Animation;
 import com.elfmcys.yesstevemodel.geckolib3.core.builder.ILoopType;
+import com.elfmcys.yesstevemodel.geckolib3.core.keyframe.BoneAnimation;
 import com.elfmcys.yesstevemodel.geckolib3.core.event.predicate.AnimationEvent;
 import com.elfmcys.yesstevemodel.geckolib3.core.enums.PlayState;
 import com.elfmcys.yesstevemodel.geckolib3.util.RenderUtils;
@@ -33,8 +36,11 @@ import org.jetbrains.annotations.Nullable;
 
 import java.util.Locale;
 import java.util.Optional;
+import java.util.Set;
 
 public class TacAnimHandler {
+    private static final Set<String> GENERIC_RUN_BONES = Set.of(
+            "Root", "LeftLeg", "LeftLowerLeg", "LeftFoot", "RightLeg", "RightLowerLeg", "RightFoot");
     TacAnimHandler() {
     }
 
@@ -83,11 +89,29 @@ public class TacAnimHandler {
     }
 
     public static PlayState handleTaczAnimState(AnimationEvent<? extends AnimatableEntity<? extends LivingEntity>> event, String animation, ILoopType loopType) {
-        String str2 = "tac:" + animation;
-        if (event.getAnimatable().getAnimation(str2) != null) {
-            return setAnimationAndContinue(event, str2, loopType);
+        AnimatableEntity<?> animatable = event.getAnimatable();
+        String tacName = "tac:" + animation;
+        Animation tacAnimation = animatable.getAnimation(tacName);
+        if (tacAnimation == null || ("run".equals(animation) && animatable instanceof CustomPlayerEntity
+                && shouldKeepModelRun(animatable.getAnimation(animation), tacAnimation))) {
+            return setAnimationAndContinue(event, animation, loopType);
         }
-        return setAnimationAndContinue(event, animation, loopType);
+        return setAnimationAndContinue(event, tacName, loopType);
+    }
+
+    static boolean shouldKeepModelRun(@Nullable Animation modelRun, Animation tacRun) {
+        // The generic TaCZ clip animates just the legs and root. Preserve an authored run that
+        // also drives other bones, so the legs and clothing retain their matched timing.
+        // The separate hold_mainhand controller still supplies the weapon-specific upper-body pose.
+        return modelRun != null && !modelRun.isFromPrimaryAssembly
+                && tacRun.boneAnimations.stream().filter(TacAnimHandler::hasTransform)
+                        .allMatch(bone -> GENERIC_RUN_BONES.contains(bone.boneName))
+                && modelRun.boneAnimations.stream().filter(TacAnimHandler::hasTransform)
+                        .anyMatch(bone -> !GENERIC_RUN_BONES.contains(bone.boneName));
+    }
+
+    private static boolean hasTransform(BoneAnimation bone) {
+        return !bone.rotationKeyFrames.isEmpty() || !bone.positionKeyFrames.isEmpty() || !bone.scaleKeyFrames.isEmpty();
     }
 
     public static PlayState handleTaczGunHold(AnimationEvent<? extends LivingAnimatable<?>> event, ItemStack stack) {
